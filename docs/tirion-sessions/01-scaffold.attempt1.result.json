@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "session_id": "sess_87d5a74d083f91bf",
+  "outcome": {
+    "status": "failed"
+  },
+  "exit_code": 1,
+  "exit_classification": "permission_fail",
+  "incomplete": {
+    "reason": "fail_on_ask",
+    "had_tool_successes": true
+  },
+  "tools": {
+    "calls": 1,
+    "successes": 1,
+    "errors": 0,
+    "denials": 0
+  },
+  "permissions": {
+    "mode": "fail-on-ask",
+    "auto_approved": 0,
+    "denied": 2
+  },
+  "usage": {
+    "pricing_status": [
+      {
+        "provider": "claude_code",
+        "provider_profile": "claude-plan",
+        "model": "claude-sonnet-5-5",
+        "pricing": {
+          "origin": "models_dev_reference",
+          "estimate_only": true,
+          "accounting_unavailable": false
+        },
+        "reference_input_usd_micros_per_mtok": 2000000,
+        "reference_output_usd_micros_per_mtok": 10000000,
+        "usd_origin": "local_estimate",
+        "service_tier": "default",
+        "accounting_available": true,
+        "pin_rate_config_path": [
+          "base_model_facts",
+          "claude_code:claude-sonnet-5-5"
+        ]
+      }
+    ],
+    "session": {
+      "input_tokens": 37472,
+      "output_tokens": 710,
+      "reasoning_output_tokens": 132,
+      "cached_input_tokens": 18137,
+      "cache_write_input_tokens": 19331,
+      "cache_write_1h_input_tokens": 19331,
+      "estimated_usd_micros": 86245,
+      "subscription_covered_usd_micros": 86245,
+      "usd_origin": "local_estimate",
+      "pricing": [
+        {
+          "origin": "models_dev_reference",
+          "estimate_only": true,
+          "accounting_unavailable": false
+        }
+      ],
+      "applied_pricing": [
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5-5",
+          "metadata": {
+            "reference_source": {
+              "store": "disk_cache",
+              "url": "https://models.dev/api.json",
+              "captured_at": 1797427541
+            },
+            "provider_fetched_at": 1797427571,
+            "rates": {
+              "input": 2000000,
+              "output": 10000000,
+              "cache_read": 100000,
+              "cache_write": 2500000,
+              "cache_write_1h": 4000000,
+              "context_overflow": []
+            },
+            "field_sources": {
+              "cache_read": "models_dev",
+              "cache_write": "models_dev",
+              "cache_write_1h": "models_dev",
+              "context_overflow": "bundled",
+              "input": "models_dev",
+              "output": "models_dev"
+            },
+            "source_models": {
+              "provider": {
+                "provider": "claude_code",
+                "model": "claude-sonnet-5-5"
+              },
+              "models_dev": {
+                "provider": "anthropic",
+                "model": "claude-sonnet-5-5"
+              },
+              "bundled": {
+                "provider": "anthropic",
+                "model": "claude-sonnet-5-5"
+              }
+            },
+            "legacy_replacement": false,
+            "adjustments": [
+              "Anthropic reference cache multipliers"
+            ],
+            "accounting_unavailable": false,
+            "estimate_only": true
+          }
+        }
+      ],
+      "priced_provider_calls": 2,
+      "provider_request_attempts": 2,
+      "provider_tool_items_raw": 3,
+      "provider_tool_calls_effective": 3,
+      "provider_requests": [
+        {
+          "process_scope_id": "dd30d254d98283947e43c1c157b6204d",
+          "sequence": 1,
+          "logical_request_sequence": 1,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "claude_code",
+          "provider_profile": "claude-plan",
+          "requested_model": "claude-sonnet-5-5",
+          "wire_protocol": "open_ai_chat_completions",
+          "reasoning_effort": "medium",
+          "requested_service_tier": "standard",
+          "served_model": "claude-sonnet-5-5",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 18476,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 18474,
+          "cache_write_1h_input_tokens": 18474,
+          "output_tokens": 126,
+          "reasoning_output_tokens": 23,
+          "estimated_input_tokens": 16218,
+          "gate_input_tokens": 9543,
+          "raw_context_window_tokens": 1000000,
+          "effective_input_window_tokens": 938000,
+          "context_limit_source": "provider live",
+          "context_limit_confidence": "exact",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 16218,
+          "actual_context_utilization_millionths": 18602,
+          "estimated_usd_micros": 75160,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": true,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 1,
+          "provider_tool_calls_effective": 1
+        },
+        {
+          "process_scope_id": "dd30d254d98283947e43c1c157b6204d",
+          "sequence": 2,
+          "logical_request_sequence": 2,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "claude_code",
+          "provider_profile": "claude-plan",
+          "requested_model": "claude-sonnet-5-5",
+          "wire_protocol": "open_ai_chat_completions",
+          "reasoning_effort": "medium",
+          "requested_service_tier": "standard",
+          "served_model": "claude-sonnet-5-5",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 18996,
+          "cached_input_tokens": 18137,
+          "cache_write_input_tokens": 857,
+          "cache_write_1h_input_tokens": 857,
+          "output_tokens": 584,
+          "reasoning_output_tokens": 109,
+          "estimated_input_tokens": 18662,
+          "gate_input_tokens": 18659,
+          "raw_context_window_tokens": 1000000,
+          "effective_input_window_tokens": 938000,
+          "context_limit_source": "provider live",
+          "context_limit_confidence": "exact",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 18662,
+          "actual_context_utilization_millionths": 19580,
+          "estimated_usd_micros": 11085,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": true,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 2,
+          "provider_tool_calls_effective": 2
+        }
+      ]
+    }
+  },
+  "provider": "claude_code",
+  "configured_model": "claude-sonnet-5-5",
+  "model_steps": 2,
+  "sandbox_degraded": false,
+  "approval_bypass": false,
+  "error": "non-interactive prompt requested permission; this permission needs an explicit non-interactive choice; --prompt-permission-mode allow-and-record allows this request once and records it, --prompt-permission-mode auto-approve-ask allows each request once without saving rules, and a matching PermissionRequest hook can answer the request",
+  "effective_restrictions": {
+    "max_model_requests": 60
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "workDir": "~/.debt-crew-work",
+  "target": {
+    "repo": "your-user/your-repo",
+    "defaultBranch": "main",
+    "installCmd": "npm ci",
+    "buildCmd": "npm run build",
+    "testCmd": "npm test",
+    "lintCmd": "npm run lint"
+  },
+  "sonar": {
+    "org": "your-org",
+    "targetProjectKey": "your-org_your-repo",
+    "pollSeconds": 30,
+    "timeoutMinutes": 20
+  },
+  "window": { "start": "23:30", "drainBy": "06:25" },
+  "tirion": {
+    "bin": "/usr/local/bin/tirion",
+    "profile": "default",
+    "model": "model-name",
+    "allowTools": [],
+    "denyTools": [],
+    "runsPerNight": 15,
+    "timeoutSeconds": 900
+  },
+  "limits": { "maxFiles": 3, "maxLines": 80, "maxIssuesPerItem": 5 },
+  "filters": {
+    "types": ["CODE_SMELL", "BUG"],
+    "severities": ["MINOR", "MAJOR", "CRITICAL"],
+    "excludeGlobs": []
+  },
+  "models": { "agent": "bedrock:amazon.nova-lite-v1:0" },
+  "checks": { "useDocker": false }
+}
