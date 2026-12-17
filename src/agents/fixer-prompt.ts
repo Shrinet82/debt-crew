@@ -1,7 +1,35 @@
 import type { RuleRecord } from "../memory/record.js";
 import type { SonarIssue } from "../clients/sonar.js";
+import { REASONS } from "../reasons.js";
 
 export const MAX_SECTION_CHARS = 3000;
+
+export const SIMILAR_DIFF_CHARS = 1700;
+export const SIMILAR_FAILED_DIFF_CHARS = 1200;
+
+export interface SimilarExample {
+  rule: string;
+  file: string;
+  trust: "merged" | "kept" | "failed" | "closed";
+  reasonCode: string | null;
+  diff: string;
+}
+
+export function similarLabel(ex: Pick<SimilarExample, "trust" | "reasonCode">): string {
+  switch (ex.trust) {
+    case "merged":
+      return "Merged by a person.";
+    case "kept":
+      return "Kept: passed tests and SonarQube, not yet reviewed by a person.";
+    case "closed":
+      return "Closed by a person without merging.";
+    default: {
+      const known = ex.reasonCode !== null && ex.reasonCode in REASONS;
+      const sentence = known ? REASONS[ex.reasonCode as keyof typeof REASONS].sentence : "The reason was not recorded.";
+      return `Failed: ${sentence.endsWith(".") ? sentence.slice(0, -1) : sentence}.`;
+    }
+  }
+}
 
 export interface FixerPromptInput {
   item: { rule: string; file: string };
@@ -11,6 +39,7 @@ export interface FixerPromptInput {
   limits: { maxFiles: number; maxLines: number };
   ruleRecord?: RuleRecord;
   withMemory?: boolean;
+  similar?: SimilarExample[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
   retry?: { failure: string; previousDiff: string };
 }
@@ -48,6 +77,22 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
       "",
       describeRuleRecord(input.ruleRecord),
     );
+  }
+  if (input.similar && input.similar.length > 0 && input.withMemory !== false) {
+    out.push("", "## Similar past fixes");
+    for (const ex of input.similar) {
+      const max = ex.trust === "failed" || ex.trust === "closed" ? SIMILAR_FAILED_DIFF_CHARS : SIMILAR_DIFF_CHARS;
+      out.push(
+        "",
+        `### ${ex.rule} in \`${ex.file}\``,
+        "",
+        similarLabel(ex),
+        "",
+        "```diff",
+        ex.diff.length <= max ? ex.diff : ex.diff.slice(0, max),
+        "```",
+      );
+    }
   }
   if (input.examples && input.examples.length > 0) {
     out.push("", "## Past examples");

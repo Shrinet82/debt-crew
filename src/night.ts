@@ -35,10 +35,12 @@ import {
   writeOutcome,
   type Ledger,
   type RunKind,
+  listMemoryOutcomes,
 } from "./ledger/db.js";
 import { formatRedactedLine } from "./log-line.js";
 import { exportRun } from "./runlog.js";
 import { planItems } from "./scouts/debt.js";
+import { buildMemoryIndex } from "./memory/retrieve.js";
 import { importHumanDecisions } from "./memory/decisions.js";
 import { checkPausedRules } from "./memory/pause.js";
 import { readOutcomeDetail } from "./memory/detail.js";
@@ -297,6 +299,13 @@ export async function runNight(options: NightOptions): Promise<number> {
       options.killProcess ?? killDefault,
     );
     await importHumanDecisions(ledger, crew.github, runId);
+    const memoryRows = listMemoryOutcomes(ledger);
+    crew.memoryIndex ??= buildMemoryIndex(memoryRows);
+    recordEvent(ledger, {
+      runId,
+      type: "memory_snapshot",
+      detail: { rows: memoryRows.length, hash: crew.memoryIndex.snapshot },
+    });
     const baseSha = await prepare(ledger, crew, runId);
 
     const pausedNow = () => checkPausedRules(ledger, runId, now());

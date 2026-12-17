@@ -1,3 +1,4 @@
+import type { MemoryIndex } from "../memory/retrieve.js";
 import { join } from "node:path";
 import type { runTirion } from "../agents/tirion-runner.js";
 import type { GithubClient } from "../clients/github.js";
@@ -27,6 +28,8 @@ export interface CrewEnv {
   nowMs?: () => number;
   retryWaitMs?: number;
   processEnv?: Record<string, string | undefined>;
+  memoryIndex?: MemoryIndex;
+  withMemory?: boolean;
   window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }
 

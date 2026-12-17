@@ -175,9 +175,10 @@ export function getStep(ledger: Ledger, key: StepKey): StepRow | undefined {
   return raw ? toStepRow(raw) : undefined;
 }
 
+/** The attempt steps of one attempt; the `memory` sub-step row of `fixed` is not listed. */
 export function listSteps(ledger: Ledger, itemId: string, attempt: number): StepRow[] {
   const rows = ledger.db
-    .prepare("SELECT * FROM steps WHERE item_id = ? AND attempt = ? ORDER BY rowid")
+    .prepare("SELECT * FROM steps WHERE item_id = ? AND attempt = ? AND step <> 'memory' ORDER BY rowid")
     .all(itemId, attempt) as RawStep[];
   return rows.map(toStepRow);
 }
@@ -319,16 +320,8 @@ export interface MemoryOutcome {
   detailError: string | null;
 }
 
-/** Outcomes with a stored diff, from night and test runs, oldest first. */
-export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
-  const rows = ledger.db
-    .prepare(
-      `SELECT * FROM outcomes
-       WHERE diff IS NOT NULL AND (run_id LIKE 'night-%' OR run_id LIKE 'test-%')
-       ORDER BY rowid`,
-    )
-    .all() as Record<string, unknown>[];
-  return rows.map((r) => ({
+function toMemoryOutcome(r: Record<string, unknown>): MemoryOutcome {
+  return {
     itemId: r.item_id as string,
     attempt: r.attempt as number,
     verdict: r.verdict as string,
@@ -345,7 +338,27 @@ export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
     createdUtc: r.created_utc as string | null,
     decidedUtc: r.decided_utc as string | null,
     detailError: r.detail_error as string | null,
-  }));
+  };
+}
+
+/** Outcomes with a stored diff, from night and test runs, oldest first. */
+export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT * FROM outcomes
+       WHERE diff IS NOT NULL AND (run_id LIKE 'night-%' OR run_id LIKE 'test-%')
+       ORDER BY rowid`,
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map(toMemoryOutcome);
+}
+
+/** One outcome with a stored diff, or undefined. */
+export function getMemoryOutcome(ledger: Ledger, itemId: string, attempt: number): MemoryOutcome | undefined {
+  const row = ledger.db
+    .prepare("SELECT * FROM outcomes WHERE item_id = ? AND attempt = ? AND diff IS NOT NULL")
+    .get(itemId, attempt) as Record<string, unknown> | undefined;
+  return row ? toMemoryOutcome(row) : undefined;
 }
 
 export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {

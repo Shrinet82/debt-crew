@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.4.2",
+    "@future-agi/omega-memory": "1.4.2",
     "better-sqlite3": "^13.2.0",
     "zod": "^4.6.7"
   },

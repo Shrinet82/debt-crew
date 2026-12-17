@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { buildFixerPrompt } from "../agents/fixer-prompt.js";
+import { buildFixerPrompt, type SimilarExample } from "../agents/fixer-prompt.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
   cleanKeepNodeModules,
@@ -23,6 +23,7 @@ import {
   claimItem,
   getItem,
   getFixerState,
+  getMemoryOutcome,
   getStep,
   recordEvent,
   reserveFixerRun,
@@ -32,6 +33,8 @@ import {
 } from "../ledger/db.js";
 import { checkPausedRules } from "../memory/pause.js";
 import { ruleRecord } from "../memory/record.js";
+import { parseOutcomeId, type RetrievedExample } from "../memory/retrieve.js";
+import { runMemoryStep } from "../memory/stored.js";
 import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
 import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
@@ -93,6 +96,23 @@ function storedIssues(ctx: StepContext): StoredIssue[] {
       message: asString(r.message) ?? "",
     };
   });
+}
+
+function similarFrom(ctx: StepContext, raw: RetrievedExample[]): SimilarExample[] {
+  const out: SimilarExample[] = [];
+  for (const entry of raw) {
+    const key = parseOutcomeId(String(entry.id));
+    const row = key ? getMemoryOutcome(ctx.ledger, key.itemId, key.attempt) : undefined;
+    if (!row) continue;
+    out.push({
+      rule: row.ruleKey ?? "unknown",
+      file: row.file ?? "unknown",
+      trust: entry.trust,
+      reasonCode: row.reasonCode,
+      diff: row.diff,
+    });
+  }
+  return out;
 }
 
 function toSonarIssue(i: StoredIssue): SonarIssue {
@@ -181,7 +201,18 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const issues = storedIssues(ctx);
     const filePath = join(worktree, row.file);
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
+    const stored = await runMemoryStep(ctx, {
+      memoryIndex: env.memoryIndex,
+      withMemory: env.withMemory !== false,
+      ruleKey: row.ruleKey,
+      file: row.file,
+      issueMessages: issues.map((i) => i.message),
+      context: cut(content, 3000),
+    });
+    const similar = similarFrom(ctx, stored.examples);
     const prompt = buildFixerPrompt({
+      similar,
+      withMemory: stored.withMemory,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),
