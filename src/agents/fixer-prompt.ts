@@ -1,3 +1,4 @@
+import type { RuleRecord } from "../memory/record.js";
 import type { SonarIssue } from "../clients/sonar.js";
 
 export const MAX_SECTION_CHARS = 3000;
@@ -8,9 +9,16 @@ export interface FixerPromptInput {
   fileExcerpt: string;
   ruleName: string;
   limits: { maxFiles: number; maxLines: number };
-  ruleRecord?: { merged: number; rejected: number };
+  ruleRecord?: RuleRecord;
+  withMemory?: boolean;
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
   retry?: { failure: string; previousDiff: string };
+}
+
+export function describeRuleRecord(r: RuleRecord): string {
+  if (r.kept + r.rejected + r.merged + r.closed === 0) return "No earlier attempts on this rule.";
+  const why = r.lastReasons.length > 0 ? ` (${r.lastReasons.join(", ")})` : "";
+  return `This rule so far: ${r.kept} kept, ${r.rejected} rejected${why}, ${r.merged} merged by a person, ${r.closed} closed by a person.`;
 }
 
 export function truncate(text: string, max = MAX_SECTION_CHARS): string {
@@ -33,12 +41,12 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     "- Do not commit.",
     "- If a safe fix is not possible, change nothing and say why.",
   );
-  if (input.ruleRecord) {
+  if (input.ruleRecord && input.withMemory !== false) {
     out.push(
       "",
       "## Track record for this rule",
       "",
-      `${input.ruleRecord.merged} merged, ${input.ruleRecord.rejected} rejected.`,
+      describeRuleRecord(input.ruleRecord),
     );
   }
   if (input.examples && input.examples.length > 0) {

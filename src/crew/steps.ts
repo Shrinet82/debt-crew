@@ -26,9 +26,12 @@ import {
   getStep,
   recordEvent,
   reserveFixerRun,
+  setItemStatus,
   stopFixer,
   type Json,
 } from "../ledger/db.js";
+import { checkPausedRules } from "../memory/pause.js";
+import { ruleRecord } from "../memory/record.js";
 import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
 import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
@@ -184,6 +187,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),
       ruleName: row.ruleKey,
       limits: cfg.limits,
+      ruleRecord: ruleRecord(ctx.ledger, row.ruleKey),
     });
     const promptFile = resolve(env.dataDir, "prompts", `${ctx.itemId}-${ctx.attempt}.md`);
     const resultFile = resolve(env.dataDir, "results", `${ctx.itemId}-${ctx.attempt}.json`);
@@ -420,6 +424,11 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
   return {
     async claimed(ctx) {
       const row = itemOf(ctx);
+      const paused = checkPausedRules(ctx.ledger, ctx.runId ?? row.runId, new Date(now()));
+      if (paused.some((p) => p.ruleKey === row.ruleKey)) {
+        setItemStatus(ctx.ledger, row.id, "queued");
+        return fail("RULE_PAUSED");
+      }
       claimItem(ctx.ledger, row.id);
       recordEvent(ctx.ledger, {
         runId: ctx.runId,

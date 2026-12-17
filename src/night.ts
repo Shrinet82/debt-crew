@@ -7,9 +7,9 @@ import { parseArgs } from "node:util";
 import { createGithubClient } from "./clients/github.js";
 import { createSonarClient } from "./clients/sonar.js";
 import { ConfigError, EXIT_CONFIG, loadConfig, type Config, type Env } from "./config.js";
-import { ATTEMPT_STEPS, runAttempt, type AttemptStepName } from "./crew/attempt.js";
+import { ATTEMPT_STEPS, isNotOk, runAttempt, type AttemptStepName } from "./crew/attempt.js";
 import { closeout } from "./crew/closeout.js";
-import { defaultSleep, type CrewEnv, type GithubApi, type SonarApi } from "./crew/env.js";
+import { defaultSleep, targetDir, type CrewEnv, type GithubApi, type SonarApi } from "./crew/env.js";
 import { prepare } from "./crew/prepare.js";
 import { HEARTBEAT_MS, startHeartbeat, type HeartbeatTimers } from "./crew/heartbeat.js";
 import { firstLine, parseTirionPids } from "./crew/pure.js";
@@ -27,15 +27,21 @@ import {
   listOutcomes,
   nextItem,
   openLedger,
+  resetAttemptSteps,
   recordEvent,
-  recordOutcome,
   runningStepOf,
+  getStep,
   unexitedStartLastEvent,
+  writeOutcome,
   type Ledger,
   type RunKind,
 } from "./ledger/db.js";
 import { formatRedactedLine } from "./log-line.js";
+import { exportRun } from "./runlog.js";
 import { planItems } from "./scouts/debt.js";
+import { importHumanDecisions } from "./memory/decisions.js";
+import { checkPausedRules } from "./memory/pause.js";
+import { readOutcomeDetail } from "./memory/detail.js";
 
 export interface NightOptions {
   argv: string[];
@@ -111,7 +117,7 @@ export async function startupRepair(
     const n = stepNumber(row.step);
     if (n === null) continue;
     if (kind === "night" && row.interruptedCount >= CRASH_LOOP_AT) {
-      recordOutcome(ledger, {
+      writeOutcome(ledger, {
         itemId: row.itemId,
         attempt: row.attempt,
         verdict: "REJECT",
@@ -143,6 +149,7 @@ async function scoutAndQueue(
   crew: CrewEnv,
   runId: string,
   baseSha: string,
+  paused: string[],
 ): Promise<number> {
   const { config } = crew;
   const issues = await crew.sonar.searchIssues({
@@ -156,7 +163,7 @@ async function scoutAndQueue(
     excludeGlobs: config.filters.excludeGlobs,
     maxIssuesPerItem: config.limits.maxIssuesPerItem,
     knownItemIds: listItemIds(ledger),
-    pausedRules: [],
+    pausedRules: paused,
   });
   for (const item of planned) {
     insertItem(ledger, {
@@ -192,6 +199,7 @@ export async function runNight(options: NightOptions): Promise<number> {
   mkdirSync(dataDir, { recursive: true });
   const secrets: string[] = [];
   const ledger = openLedger(join(dataDir, "ledger.sqlite"), {
+    now: () => new Date(nowMs()).toISOString(),
     onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
   });
 
@@ -199,6 +207,11 @@ export async function runNight(options: NightOptions): Promise<number> {
   const exit = (code: number): number => {
     stopHeartbeat();
     recordEvent(ledger, { runId, type: "process_exited", detail: { code } });
+    try {
+      exportRun(ledger, runId, join(dataDir, "runs", runId), secrets);
+    } catch (e) {
+      out(`run export failed: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
     closeLedger(ledger);
     return code;
   };
@@ -283,8 +296,10 @@ export async function runNight(options: NightOptions): Promise<number> {
       options.listProcesses ?? listProcessesDefault,
       options.killProcess ?? killDefault,
     );
+    await importHumanDecisions(ledger, crew.github, runId);
     const baseSha = await prepare(ledger, crew, runId);
 
+    const pausedNow = () => checkPausedRules(ledger, runId, now());
     const deps = createRealDeps(crew);
     const closed = new Set(closedInRun(ledger, runId));
     const startedLate = window.drainBy !== null && now() >= window.drainBy;
@@ -294,18 +309,25 @@ export async function runNight(options: NightOptions): Promise<number> {
       if (afterDrain && !(firstPass && startedLate)) break;
       const canStart = canStartAttempt(window, now());
       if (canStart && countQueued(ledger) < SCOUT_REFILL_BELOW) {
-        await scoutAndQueue(ledger, crew, runId, baseSha);
+        await scoutAndQueue(ledger, crew, runId, baseSha, pausedNow().map((p) => p.ruleKey));
       }
       firstPass = false;
       if (closed.size >= maxItems) return exit(0);
 
-      const item = nextItem(ledger);
+      const item = nextItem(ledger, pausedNow().map((p) => p.ruleKey));
       const fixerOpen = fixerAvailable(ledger, runId, config.tirion.runsPerNight);
       if (item && (item.status === "claimed" || (canStart && fixerOpen))) {
         inFlight = item.id;
         try {
           const crashed = listOutcomes(ledger, item.id).some((o) => o.reasonCode === "CRASH_LOOP");
-          if (!crashed) await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId });
+          if (!crashed) await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId }, {
+              readDetail: (ctx) => readOutcomeDetail(ctx, targetDir(crew)),
+            });
+          const claimedResult = getStep(ledger, { itemId: item.id, attempt: 1, step: "claimed" })?.result;
+          if (isNotOk(claimedResult ?? null)) {
+            resetAttemptSteps(ledger, item.id, 1);
+            continue;
+          }
           await closeout(ledger, crew, item.id, runId);
         } finally {
           inFlight = null;

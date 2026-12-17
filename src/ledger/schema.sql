@@ -36,6 +36,17 @@ CREATE TABLE IF NOT EXISTS outcomes (
   verdict TEXT NOT NULL,
   reason_code TEXT,
   human_decision TEXT,
+  run_id TEXT,
+  rule_key TEXT,
+  file TEXT,
+  lines_changed INTEGER,
+  diff TEXT,
+  context TEXT,
+  issue_messages TEXT,
+  pr_number INTEGER,
+  created_utc TEXT,
+  decided_utc TEXT,
+  detail_error TEXT,
   PRIMARY KEY (item_id, attempt)
 );
 

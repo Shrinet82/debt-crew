@@ -60,13 +60,43 @@ export interface NewEvent {
 
 const defaultNow = (): string => new Date().toISOString();
 
+const OUTCOME_DETAIL_COLUMNS: readonly (readonly [string, string])[] = [
+  ["run_id", "TEXT"],
+  ["rule_key", "TEXT"],
+  ["file", "TEXT"],
+  ["lines_changed", "INTEGER"],
+  ["diff", "TEXT"],
+  ["context", "TEXT"],
+  ["issue_messages", "TEXT"],
+  ["pr_number", "INTEGER"],
+  ["created_utc", "TEXT"],
+  ["decided_utc", "TEXT"],
+  ["detail_error", "TEXT"],
+];
+
+function tableColumns(db: Database.Database, table: string): string[] {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+}
+
+function migrateOutcomes(db: Database.Database): void {
+  const migrate = db.transaction(() => {
+    if ((db.pragma("user_version", { simple: true }) as number) >= 1) return;
+    const have = new Set(tableColumns(db, "outcomes"));
+    for (const [name, type] of OUTCOME_DETAIL_COLUMNS) {
+      if (!have.has(name)) db.exec(`ALTER TABLE outcomes ADD COLUMN ${name} ${type}`);
+    }
+    db.pragma("user_version = 1");
+  });
+  migrate.immediate();
+}
+
 export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledger {
   const db = new Database(path);
-  db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
+  db.pragma("journal_mode = WAL");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
-  const columns = db.prepare("PRAGMA table_info(items)").all() as { name: string }[];
-  if (!columns.some((c) => c.name === "severity")) db.exec("ALTER TABLE items ADD COLUMN severity TEXT");
+  if (!tableColumns(db, "items").includes("severity")) db.exec("ALTER TABLE items ADD COLUMN severity TEXT");
+  migrateOutcomes(db);
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
@@ -206,20 +236,116 @@ export function interruptRunning(ledger: Ledger, runKind: RunKind): StepRow[] {
   return mark();
 }
 
-export function recordOutcome(ledger: Ledger, outcome: Outcome): void {
+export interface OutcomeDetail {
+  runId: string | null;
+  ruleKey: string | null;
+  file: string | null;
+  linesChanged: number | null;
+  diff: string | null;
+  context: string | null;
+  issueMessages: string | null;
+  prNumber: number | null;
+  detailError: string | null;
+}
+
+export const EMPTY_OUTCOME_DETAIL: OutcomeDetail = {
+  runId: null,
+  ruleKey: null,
+  file: null,
+  linesChanged: null,
+  diff: null,
+  context: null,
+  issueMessages: null,
+  prNumber: null,
+  detailError: null,
+};
+
+/**
+ * The single write path for outcomes. Verdict, reason and creation time are fixed by the first
+ * write; a later write only fills detail columns that are still null.
+ */
+export function writeOutcome(
+  ledger: Ledger,
+  outcome: Outcome,
+  detail: Partial<OutcomeDetail> = {},
+): void {
+  const d = { ...EMPTY_OUTCOME_DETAIL, ...detail };
   ledger.db
     .prepare(
-      `INSERT INTO outcomes (item_id, attempt, verdict, reason_code, human_decision)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (item_id, attempt) DO NOTHING`,
+      `INSERT INTO outcomes (item_id, attempt, verdict, reason_code, human_decision,
+         run_id, rule_key, file, lines_changed, diff, context, issue_messages, pr_number,
+         created_utc, detail_error)
+       VALUES (@itemId, @attempt, @verdict, @reasonCode, @humanDecision,
+         @runId, @ruleKey, @file, @linesChanged, @diff, @context, @issueMessages, @prNumber,
+         @createdUtc, @detailError)
+       ON CONFLICT (item_id, attempt) DO UPDATE SET
+         run_id = COALESCE(outcomes.run_id, excluded.run_id),
+         rule_key = COALESCE(outcomes.rule_key, excluded.rule_key),
+         file = COALESCE(outcomes.file, excluded.file),
+         lines_changed = COALESCE(outcomes.lines_changed, excluded.lines_changed),
+         diff = COALESCE(outcomes.diff, excluded.diff),
+         context = COALESCE(outcomes.context, excluded.context),
+         issue_messages = COALESCE(outcomes.issue_messages, excluded.issue_messages),
+         pr_number = COALESCE(outcomes.pr_number, excluded.pr_number),
+         detail_error = COALESCE(outcomes.detail_error, excluded.detail_error)`,
     )
-    .run(
-      outcome.itemId,
-      outcome.attempt,
-      outcome.verdict,
-      outcome.reasonCode ?? null,
-      outcome.humanDecision ?? null,
-    );
+    .run({
+      itemId: outcome.itemId,
+      attempt: outcome.attempt,
+      verdict: outcome.verdict,
+      reasonCode: outcome.reasonCode ?? null,
+      humanDecision: outcome.humanDecision ?? null,
+      ...d,
+      createdUtc: ledger.now(),
+    });
+}
+
+export interface MemoryOutcome {
+  itemId: string;
+  attempt: number;
+  verdict: string;
+  reasonCode: string | null;
+  humanDecision: string | null;
+  runId: string | null;
+  ruleKey: string | null;
+  file: string | null;
+  linesChanged: number | null;
+  diff: string;
+  context: string | null;
+  issueMessages: string | null;
+  prNumber: number | null;
+  createdUtc: string | null;
+  decidedUtc: string | null;
+  detailError: string | null;
+}
+
+/** Outcomes with a stored diff, from night and test runs, oldest first. */
+export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT * FROM outcomes
+       WHERE diff IS NOT NULL AND (run_id LIKE 'night-%' OR run_id LIKE 'test-%')
+       ORDER BY rowid`,
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map((r) => ({
+    itemId: r.item_id as string,
+    attempt: r.attempt as number,
+    verdict: r.verdict as string,
+    reasonCode: r.reason_code as string | null,
+    humanDecision: r.human_decision as string | null,
+    runId: r.run_id as string | null,
+    ruleKey: r.rule_key as string | null,
+    file: r.file as string | null,
+    linesChanged: r.lines_changed as number | null,
+    diff: r.diff as string,
+    context: r.context as string | null,
+    issueMessages: r.issue_messages as string | null,
+    prNumber: r.pr_number as number | null,
+    createdUtc: r.created_utc as string | null,
+    decidedUtc: r.decided_utc as string | null,
+    detailError: r.detail_error as string | null,
+  }));
 }
 
 export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {
@@ -351,14 +477,20 @@ export function claimItem(ledger: Ledger, id: string): boolean {
   return res.changes > 0;
 }
 
-export function nextItem(ledger: Ledger): ItemRow | undefined {
-  const raw = ledger.db
+export function nextItem(ledger: Ledger, pausedRules: Iterable<string> = []): ItemRow | undefined {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
     .prepare(
       `SELECT * FROM items WHERE status IN ('claimed', 'queued')
-       ORDER BY (status = 'claimed') DESC, rowid LIMIT 1`,
+       ORDER BY (status = 'claimed') DESC, rowid`,
     )
-    .get() as RawItem | undefined;
+    .all() as RawItem[];
+  const raw = rows.find((r) => r.status === "claimed" || !paused.has(r.rule_key));
   return raw ? toItemRow(raw) : undefined;
+}
+
+export function resetAttemptSteps(ledger: Ledger, itemId: string, attempt: number): void {
+  ledger.db.prepare("DELETE FROM steps WHERE item_id = ? AND attempt = ?").run(itemId, attempt);
 }
 
 export function closedItemIds(ledger: Ledger, runId: string): string[] {

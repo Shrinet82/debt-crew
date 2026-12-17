@@ -1,0 +1,9 @@
+[Unit]
+Description=Debt Crew morning report
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/debt-crew
+EnvironmentFile=%h/debt-crew/.env
+Environment=PATH=/usr/bin:/bin:%h/.local/bin
+ExecStart=/usr/bin/node dist/report-cli.js --config %h/.debt-crew-work/debt-crew.config.json

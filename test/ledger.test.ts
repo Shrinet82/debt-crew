@@ -16,8 +16,8 @@ import {
   listSteps,
   openLedger,
   recordEvent,
-  recordOutcome,
   startStep,
+  writeOutcome,
   type Ledger,
 } from "../src/ledger/db.js";
 
@@ -114,9 +114,9 @@ describe("ledger", () => {
     expect(interruptRunning(ledger, "night")).toEqual([]);
   });
 
-  it("recordOutcome is idempotent", () => {
-    recordOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok" });
-    recordOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "rejected" });
+  it("writeOutcome is idempotent", () => {
+    writeOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok" });
+    writeOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "rejected" });
     expect(listOutcomes(ledger, "i1")).toEqual([
       { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok", humanDecision: null },
     ]);

@@ -10,7 +10,8 @@
     "build": "tsc && cp src/ledger/schema.sql dist/ledger/schema.sql",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --coverage"
+    "test": "vitest run --coverage",
+    "memory:import": "node dist/cli/memory-import.js"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.4.2",
