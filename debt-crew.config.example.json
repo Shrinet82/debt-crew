@@ -1,20 +1,23 @@
 {
   "workDir": "~/.debt-crew-work",
   "target": {
-    "repo": "your-user/your-repo",
+    "repo": "Shrinet82/highlight.js",
     "defaultBranch": "main",
-    "installCmd": "npm ci",
+    "installCmd": "npm ci --ignore-scripts",
     "buildCmd": "npm run build",
     "testCmd": "npm test",
-    "lintCmd": "npm run lint"
+    "lintCmd": "npm run lint && npm run lint-languages"
   },
   "sonar": {
-    "org": "your-org",
-    "targetProjectKey": "your-org_your-repo",
+    "org": "shrinet82",
+    "targetProjectKey": "Shrinet82_highlight.js",
     "pollSeconds": 30,
     "timeoutMinutes": 20
   },
-  "window": { "start": "23:30", "drainBy": "06:25" },
+  "window": {
+    "start": "23:30",
+    "drainBy": "06:25"
+  },
   "tirion": {
     "bin": "/usr/local/bin/tirion",
     "profile": "default",
@@ -24,12 +27,34 @@
     "runsPerNight": 15,
     "timeoutSeconds": 900
   },
-  "limits": { "maxFiles": 3, "maxLines": 80, "maxIssuesPerItem": 5 },
-  "filters": {
-    "types": ["CODE_SMELL", "BUG"],
-    "severities": ["MINOR", "MAJOR", "CRITICAL"],
-    "excludeGlobs": []
+  "limits": {
+    "maxFiles": 3,
+    "maxLines": 80,
+    "maxIssuesPerItem": 5
   },
-  "models": { "agent": "bedrock:amazon.nova-lite-v1:0" },
-  "checks": { "useDocker": false }
+  "filters": {
+    "types": [
+      "CODE_SMELL",
+      "BUG"
+    ],
+    "severities": [
+      "MINOR",
+      "MAJOR",
+      "CRITICAL"
+    ],
+    "excludeGlobs": [
+      "test/**",
+      "tools/**",
+      "demo/**",
+      "docs/**",
+      ".github/**",
+      "types/**"
+    ]
+  },
+  "models": {
+    "agent": "bedrock:amazon.nova-lite-v1:0"
+  },
+  "checks": {
+    "useDocker": false
+  }
 }

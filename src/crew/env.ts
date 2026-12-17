@@ -1,0 +1,41 @@
+import { join } from "node:path";
+import type { runTirion } from "../agents/tirion-runner.js";
+import type { GithubClient } from "../clients/github.js";
+import type { SonarClient } from "../clients/sonar.js";
+import type { FileConfig } from "../config.js";
+
+export type GithubApi = Pick<
+  GithubClient,
+  "findPullRequestsByHead" | "openPullRequest" | "ensureLabels" | "closePullRequest" | "deleteBranch"
+>;
+
+export type SonarApi = Pick<
+  SonarClient,
+  "searchIssues" | "pullRequestAnalysis" | "pullRequestGate" | "pullRequestNewIssues"
+>;
+
+export interface CrewEnv {
+  config: FileConfig;
+  repoRoot: string;
+  dataDir: string;
+  workDir: string;
+  github: GithubApi;
+  sonar: SonarApi;
+  cloneUrl?: string;
+  runTirion?: typeof runTirion;
+  sleep?: (ms: number) => Promise<void>;
+  nowMs?: () => number;
+  retryWaitMs?: number;
+  processEnv?: Record<string, string | undefined>;
+}
+
+export const RETRY_WAIT_MS = 2 * 60 * 1000;
+export const REJECTED_LABEL = "debt-crew-rejected";
+
+export const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+export const targetDir = (env: CrewEnv): string => join(env.workDir, "target");
+export const worktreePath = (env: CrewEnv, itemId: string): string =>
+  join(env.workDir, "worktrees", itemId);
+export const branchName = (itemId: string): string => `debt-crew/${itemId}`;

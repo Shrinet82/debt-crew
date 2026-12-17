@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export const TRAILER_ITEM = "Debt-Crew-Item";
 export const TRAILER_ATTEMPT = "Debt-Crew-Attempt";
@@ -125,4 +125,17 @@ export async function pushBranch(dir: string, branch: string): Promise<void> {
     throw new Error(`Refusing to push branch not under ${BRANCH_PREFIX}: ${branch}`);
   }
   await git(dir, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+}
+
+export async function statusPorcelain(dir: string): Promise<string> {
+  return git(dir, ["status", "--porcelain"]);
+}
+
+export async function cloneRepo(url: string, dir: string): Promise<void> {
+  const target = resolve(dir);
+  await git(dirname(target), ["clone", url, target]);
+}
+
+export async function fetchOrigin(dir: string): Promise<void> {
+  await git(dir, ["fetch", "origin"]);
 }

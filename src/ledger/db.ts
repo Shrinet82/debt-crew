@@ -276,3 +276,88 @@ export function listEvents(ledger: Ledger, runId: string): LedgerEvent[] {
     detail: r.detail === null ? null : (JSON.parse(r.detail) as Json),
   }));
 }
+
+export type ItemStatus = "queued" | "claimed" | "kept" | "rejected" | "window_end";
+
+export interface ItemRow {
+  id: string;
+  runId: string;
+  ruleKey: string;
+  file: string;
+  issueKeys: string[];
+  status: ItemStatus;
+  baseSha: string | null;
+}
+
+interface RawItem {
+  id: string;
+  run_id: string;
+  rule_key: string;
+  file: string;
+  issue_keys: string;
+  status: ItemStatus;
+  base_sha: string | null;
+}
+
+function toItemRow(raw: RawItem): ItemRow {
+  return {
+    id: raw.id,
+    runId: raw.run_id,
+    ruleKey: raw.rule_key,
+    file: raw.file,
+    issueKeys: JSON.parse(raw.issue_keys) as string[],
+    status: raw.status,
+    baseSha: raw.base_sha,
+  };
+}
+
+export function getItem(ledger: Ledger, id: string): ItemRow | undefined {
+  const raw = ledger.db.prepare("SELECT * FROM items WHERE id = ?").get(id) as RawItem | undefined;
+  return raw ? toItemRow(raw) : undefined;
+}
+
+export function listItemIds(ledger: Ledger): string[] {
+  const rows = ledger.db.prepare("SELECT id FROM items ORDER BY rowid").all() as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+export function setItemStatus(ledger: Ledger, id: string, status: ItemStatus): void {
+  ledger.db.prepare("UPDATE items SET status = ? WHERE id = ?").run(status, id);
+}
+
+export function claimItem(ledger: Ledger, id: string): boolean {
+  const res = ledger.db
+    .prepare("UPDATE items SET status = 'claimed' WHERE id = ? AND status = 'queued'")
+    .run(id);
+  return res.changes > 0;
+}
+
+export function nextItem(ledger: Ledger): ItemRow | undefined {
+  const raw = ledger.db
+    .prepare(
+      `SELECT * FROM items WHERE status IN ('claimed', 'queued')
+       ORDER BY (status = 'claimed') DESC, rowid LIMIT 1`,
+    )
+    .get() as RawItem | undefined;
+  return raw ? toItemRow(raw) : undefined;
+}
+
+export function closedItemIds(ledger: Ledger, runId: string): string[] {
+  const rows = ledger.db
+    .prepare("SELECT id FROM items WHERE run_id = ? AND status IN ('kept', 'rejected') ORDER BY rowid")
+    .all(runId) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+export function incrementRunsUsed(ledger: Ledger, runId: string): number {
+  ledger.db
+    .prepare(
+      `INSERT INTO fixer_state (run_id, runs_used) VALUES (?, 1)
+       ON CONFLICT (run_id) DO UPDATE SET runs_used = runs_used + 1`,
+    )
+    .run(runId);
+  const row = ledger.db.prepare("SELECT runs_used FROM fixer_state WHERE run_id = ?").get(runId) as {
+    runs_used: number;
+  };
+  return row.runs_used;
+}
