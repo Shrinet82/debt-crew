@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { GIT_BIN } from "../system-bins.js";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { redact } from "./http.js";
@@ -38,7 +39,7 @@ export function buildInvocation(
 function run(cwd: string, args: string[], token?: string): Promise<GitResult> {
   const inv = buildInvocation(args, token);
   return new Promise((resolvePromise) => {
-    execFile("git", inv.args, { cwd, env: inv.env, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(GIT_BIN, inv.args, { cwd, env: inv.env, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
       resolvePromise({ code, stdout: String(stdout), stderr: err && typeof err.code !== "number" ? err.message : String(stderr) });
     });

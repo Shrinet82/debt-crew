@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "../text.js";
 import { requestJson, type FetchFn, type RequestOptions } from "./http.js";
 
 export interface SonarIssue {
@@ -61,7 +62,7 @@ export function toSonarIssue(raw: RawIssue): SonarIssue {
 }
 
 export function createSonarClient(options: SonarClientOptions) {
-  const base = (options.baseUrl ?? "https://sonarcloud.io").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(options.baseUrl ?? "https://sonarcloud.io");
   const fetchFn = options.fetchFn ?? fetch;
   const http: RequestOptions = {
     ...options.http,

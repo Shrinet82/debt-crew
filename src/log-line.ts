@@ -1,4 +1,5 @@
 import { redact } from "./clients/http.js";
+import { collapseNewlines } from "./text.js";
 import type { Json, LedgerEvent } from "./ledger/db.js";
 
 const MAX_DETAIL = 300;
@@ -19,7 +20,7 @@ export function formatEventLine(e: LedgerEvent): string {
 }
 
 export function formatRedactedLine(e: LedgerEvent, secrets: readonly string[]): string {
-  return redact(formatEventLine(e), secrets).replace(/\s*\n\s*/g, " ");
+  return collapseNewlines(redact(formatEventLine(e), secrets));
 }
 
 export function describeStepResult(step: string, status: string, result: Json): string {

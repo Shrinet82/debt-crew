@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { PS_BIN } from "./system-bins.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -57,7 +58,7 @@ export function stepNumber(step: string): number | null {
 
 function listProcessesDefault(): Promise<string> {
   return new Promise((resolvePromise) => {
-    execFile("ps", ["-eo", "pid,args"], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+    execFile(PS_BIN, ["-eo", "pid,args"], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       resolvePromise(err ? "" : String(stdout));
     });
   });

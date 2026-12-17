@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "../text.js";
 import { HttpError, requestJson, type FetchFn, type RequestOptions } from "./http.js";
 
 export const CREW_LABEL = "debt-crew";
@@ -39,7 +40,7 @@ export function toPullRequestInfo(raw: RawPull): PullRequestInfo {
 }
 
 export function createGithubClient(options: GithubClientOptions) {
-  const base = (options.baseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(options.baseUrl ?? "https://api.github.com");
   const fetchFn = options.fetchFn ?? fetch;
   const repo = options.repo;
   const owner = repo.split("/")[0];

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { SH_BIN } from "../system-bins.js";
 
 export interface ShellResult {
   exitCode: number;
@@ -20,7 +21,7 @@ export function runShell(
 ): Promise<ShellResult> {
   return new Promise((resolvePromise) => {
     execFile(
-      "sh",
+      SH_BIN,
       ["-c", command],
       { cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
       (err, stdout, stderr) => {

@@ -1,6 +1,7 @@
 import { basename, dirname } from "node:path/posix";
 import type { SonarIssue } from "../clients/sonar.js";
 import type { Json } from "../ledger/db.js";
+import { parsePsLine, trimTrailingSlashes } from "../text.js";
 
 export const TARGET_LINE_WINDOW = 3;
 export const EXCERPT_RADIUS = 15;
@@ -98,13 +99,13 @@ export function buildPrBody(input: PrBodyInput): string {
 }
 
 export function parseTirionPids(psOutput: string, workDir: string): number[] {
-  const marker = `${workDir.replace(/\/+$/, "")}/worktrees/`;
+  const marker = `${trimTrailingSlashes(workDir)}/worktrees/`;
   const pids: number[] = [];
   for (const line of psOutput.split("\n")) {
-    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const m = parsePsLine(line);
     if (!m) continue;
-    const args = m[2] as string;
-    if (/(^|[\s/])tirion(\s|$)/.test(args) && args.includes(marker)) pids.push(Number(m[1]));
+    const args = m.args;
+    if (/(^|[\s/])tirion(\s|$)/.test(args) && args.includes(marker)) pids.push(m.pid);
   }
   return pids;
 }
