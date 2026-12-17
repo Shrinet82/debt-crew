@@ -92,7 +92,26 @@ Night A so that it does not enter the crew's ledger import.
 
 ## Check: a1 (Tirion through `CommandSubagentRunner`)
 
-Not run yet. It needs the fixer's runner code (brief to come).
+**Passed.** Code from brief 03 (`src/agents/tirion-runner.ts`,
+`src/cli/tirion-once.ts`); live run by hand with the Claude plan profile:
+
+- `node dist/cli/tirion-once.js` ran real Tirion through Omega's
+  `CommandSubagentRunner` (local sandbox, `inheritEnv: false`) on
+  `javascript:S905` in `src/languages/pgsql.js`.
+- The call lasted as long as Tirion (45.5 s) and returned its exit code:
+  `{"exitCode":0,"status":"completed","classification":"success"}`.
+- `--cd <abs worktree>` appears in Tirion's process arguments, and Tirion
+  runs as its own process-group leader. So start-up repair can find a
+  leftover Tirion by its worktree path. No wrapper script is needed.
+- Tirion's environment: `HOME`, `PATH`, plus `TMP`, `TMPDIR`, `TEMP` and
+  `_OMEGA_SBX_REAP_ID`, which Omega's local sandbox always adds. No caller
+  variable (tokens) reaches Tirion; a test checks this.
+- `exit_classification` values seen so far: `success`, `failure` (provider
+  not signed in), `permission_fail` (an ask under `fail-on-ask`).
+- The fix itself was sound: it deleted a dead string expression and kept
+  behaviour.
+
+The `proc.ts` fallback is not needed.
 
 ## Check: gate (this repo)
 

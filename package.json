@@ -7,7 +7,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && cp src/ledger/schema.sql dist/ledger/schema.sql",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --coverage"
