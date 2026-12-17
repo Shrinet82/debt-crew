@@ -1,0 +1,143 @@
+import { copyId, benchRunId, type Arm } from "./bench.js";
+import { totalTokens } from "../crew/pure.js";
+import { listBenchmarkItems, type Ledger } from "../ledger/db.js";
+import {
+  computeBenchStats,
+  type ArmResult,
+  type BenchPair,
+  type BenchStats,
+} from "../memory/bench-stats.js";
+
+export interface MemorySnapshot {
+  rows: number | null;
+  hash: string | null;
+}
+
+export interface CheckpointReport {
+  label: string;
+  stats: BenchStats;
+  pairs: BenchPair[];
+  snapshot: MemorySnapshot;
+}
+
+function secondsBetween(start: string | null, end: string | null): number | null {
+  if (start === null || end === null) return null;
+  const ms = Date.parse(end) - Date.parse(start);
+  return Number.isFinite(ms) ? ms / 1000 : null;
+}
+
+function readArm(ledger: Ledger, id: string): ArmResult | null {
+  const outcome = ledger.db
+    .prepare("SELECT verdict, reason_code FROM outcomes WHERE item_id = ? AND attempt = 1")
+    .get(id) as { verdict: string; reason_code: string | null } | undefined;
+  if (!outcome) return null;
+  const events = ledger.db
+    .prepare("SELECT detail FROM events WHERE item_id = ? AND type = 'model_usage' ORDER BY id")
+    .all(id) as { detail: string | null }[];
+  let tokens: number | null = null;
+  for (const e of events) {
+    const t = e.detail === null ? null : totalTokens(JSON.parse(e.detail));
+    if (t !== null) tokens = (tokens ?? 0) + t;
+  }
+  const step = ledger.db
+    .prepare("SELECT first_started_utc, finished_utc FROM steps WHERE item_id = ? AND attempt = 1 AND step = 'fixed'")
+    .get(id) as { first_started_utc: string | null; finished_utc: string | null } | undefined;
+  return {
+    kept: outcome.verdict === "KEEP",
+    reason: outcome.reason_code,
+    tokens,
+    seconds: step ? secondsBetween(step.first_started_utc, step.finished_utc) : null,
+  };
+}
+
+export function readSnapshot(ledger: Ledger, label: string): MemorySnapshot {
+  const row = ledger.db
+    .prepare("SELECT detail FROM events WHERE run_id = ? AND type = 'memory_snapshot' ORDER BY id LIMIT 1")
+    .get(benchRunId(label)) as { detail: string | null } | undefined;
+  if (!row || row.detail === null) return { rows: null, hash: null };
+  const d = JSON.parse(row.detail) as { rows?: unknown; hash?: unknown };
+  return {
+    rows: typeof d.rows === "number" ? d.rows : null,
+    hash: typeof d.hash === "string" ? d.hash : null,
+  };
+}
+
+export function buildPairs(ledger: Ledger, label: string): BenchPair[] {
+  return listBenchmarkItems(ledger).map((itemId) => {
+    const side = (arm: Arm): ArmResult | null => readArm(ledger, copyId(itemId, label, arm));
+    return { itemId, withResult: side("with"), withoutResult: side("without") };
+  });
+}
+
+export function buildCheckpoint(ledger: Ledger, label: string): CheckpointReport {
+  const pairs = buildPairs(ledger, label);
+  return { label, pairs, stats: computeBenchStats(pairs), snapshot: readSnapshot(ledger, label) };
+}
+
+/** Labels of benchmark runs, oldest first. */
+export function listBenchLabels(ledger: Ledger): string[] {
+  const rows = ledger.db
+    .prepare("SELECT run_id FROM runs WHERE run_id LIKE 'test-bench-%' ORDER BY started_utc, rowid")
+    .all() as { run_id: string }[];
+  return rows.map((r) => r.run_id.slice("test-bench-".length));
+}
+
+const fmt = (v: number | null, digits = 2): string => (v === null ? "n/a" : v.toFixed(digits));
+const pct = (v: number | null): string => (v === null ? "n/a" : `${(v * 100).toFixed(1)}%`);
+const points = (v: number | null): string => (v === null ? "n/a" : `${v.toFixed(1)} points`);
+
+export function formatInterval(stats: BenchStats): string {
+  return stats.interval === null ? "n/a" : `${stats.interval.low.toFixed(1)} to ${stats.interval.high.toFixed(1)}`;
+}
+
+const cell = (r: BenchPair["withResult"]): string => (r === null ? "missing" : r.kept ? "kept" : "not kept");
+const reasons = (p: BenchPair): string =>
+  [p.withResult?.reason, p.withoutResult?.reason].map((x) => x ?? "-").join(" / ");
+
+export function formatReport(report: CheckpointReport): string {
+  const { stats, snapshot } = report;
+  const lines = [
+    `# Benchmark: ${report.label}`,
+    "",
+    `Verdict: **${stats.verdict}**`,
+    "",
+    `- n (counted pairs): ${stats.n}`,
+    `- b (only with kept): ${stats.b}`,
+    `- c (only without kept): ${stats.c}`,
+    `- Effect: ${points(stats.effect)} (95% interval ${formatInterval(stats)})`,
+    `- p (memory helps, one-sided exact McNemar): ${fmt(stats.pHelps, 6)}`,
+    `- p (memory harms, one-sided exact McNemar): ${fmt(stats.pHarms, 6)}`,
+    `- Kept rate with memory: ${pct(stats.keptRateWith)}`,
+    `- Kept rate without memory: ${pct(stats.keptRateWithout)}`,
+    `- Mean tokens, with minus without: ${fmt(stats.meanTokenDiff, 0)}`,
+    `- Mean seconds, with minus without: ${fmt(stats.meanSecondsDiff, 1)}`,
+    `- Memory snapshot: ${snapshot.rows ?? "n/a"} rows, hash ${snapshot.hash ?? "n/a"}`,
+    "",
+    `## Excluded pairs (${stats.excluded.length})`,
+    "",
+    ...(stats.excluded.length === 0 ? ["None."] : stats.excluded.map((e) => `- ${e.itemId}: ${e.reason}`)),
+    "",
+    "## Items",
+    "",
+    "| item | with | without | reasons (with / without) |",
+    "| --- | --- | --- | --- |",
+    ...report.pairs.map((p) => `| ${p.itemId} | ${cell(p.withResult)} | ${cell(p.withoutResult)} | ${reasons(p)} |`),
+    "",
+  ];
+  return lines.join("\n");
+}
+
+export function formatSummary(reports: CheckpointReport[]): string {
+  const lines = [
+    "# Benchmark summary",
+    "",
+    "| checkpoint | snapshot rows | kept with | kept without | effect | interval | verdict |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ...reports.map(
+      (r) =>
+        `| ${r.label} | ${r.snapshot.rows ?? "n/a"} | ${pct(r.stats.keptRateWith)} | ${pct(r.stats.keptRateWithout)} | ${points(r.stats.effect)} | ${formatInterval(r.stats)} | ${r.stats.verdict} |`,
+    ),
+    "",
+  ];
+  return lines.join("\n");
+}
