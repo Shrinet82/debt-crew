@@ -72,7 +72,7 @@ export function buildMemoryIndex(rows: MemoryOutcome[]): MemoryIndex {
     byId.set(id, row);
     index.add(id, documentText(row));
   }
-  const ids = [...byId.keys()].sort();
+  const ids = [...byId.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const snapshot = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 12);
   return { index, rows: byId, snapshot };
 }

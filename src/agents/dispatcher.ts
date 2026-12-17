@@ -21,6 +21,7 @@ import {
   type Ledger,
 } from "../ledger/db.js";
 import { ruleRecord } from "../memory/record.js";
+import { GIT_BIN } from "../system-bins.js";
 
 export const PLAN_SIZE = 20;
 export const PLAN_TIMEOUT_MS = 60_000;
@@ -89,10 +90,12 @@ export function fallbackOrder(items: readonly ItemRow[]): PlanOrderEntry[] {
     .map(({ item }) => ({ id: item.id, reason: "fallback: severity order" }));
 }
 
-function stripFence(text: string): string {
+export function stripFence(text: string): string {
   const t = text.trim();
-  const m = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(t);
-  return m ? m[1]! : t;
+  if (t.length < 6 || !t.startsWith("```") || !t.endsWith("```")) return t;
+  let inner = t.slice(3, -3);
+  if (inner.startsWith("json")) inner = inner.slice(4);
+  return inner.trim();
 }
 
 /** Parses and checks the model's answer. Throws on bad JSON, unknown ids or repeated ids. Missing ids are appended. */
@@ -131,7 +134,7 @@ export function gitFileLines(targetDir: string, item: ItemRow): Promise<number |
   if (item.baseSha === null) return Promise.resolve(null);
   return new Promise((done) => {
     execFile(
-      "git",
+      GIT_BIN,
       ["-C", targetDir, "show", `${item.baseSha}:${item.file}`],
       { maxBuffer: 32 * 1024 * 1024 },
       (err, stdout) => done(err ? null : countLines(String(stdout))),

@@ -9,6 +9,7 @@ import {
   fallbackOrder,
   parseOrder,
   planQueue,
+  stripFence,
   severityRank,
   type DispatcherDeps,
 } from "../src/agents/dispatcher.js";
@@ -168,6 +169,17 @@ describe("pure helpers", () => {
     add("a", "MINOR");
     const items = listPlanCandidates(ledger, [], 20);
     expect(parseOrder("```json\n" + JSON.stringify(order("a")) + "\n```", items)).toHaveLength(1);
+  });
+
+  it("strips fences only when both are present", () => {
+    expect(stripFence('```json\n{"a":1}\n```')).toBe('{"a":1}');
+    expect(stripFence('  ```\n{"a":1}\n```  ')).toBe('{"a":1}');
+    expect(stripFence('```json{"a":1}```')).toBe('{"a":1}');
+    expect(stripFence('{"a":1}')).toBe('{"a":1}');
+    expect(stripFence('```json\n{"a":1}')).toBe('```json\n{"a":1}');
+    expect(stripFence("```json")).toBe("```json");
+    expect(stripFence("``` ```")).toBe("");
+    expect(stripFence("```")).toBe("```");
   });
 });
 
