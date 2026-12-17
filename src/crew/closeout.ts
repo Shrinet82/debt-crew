@@ -26,7 +26,7 @@ export async function closeout(ledger: Ledger, env: CrewEnv, itemId: string): Pr
           }
           if (pr.state === "open") await env.github.closePullRequest(pr.number);
         }
-        if ((await lsRemoteBranch(target, branch)) !== null) {
+        if ((await lsRemoteBranch(target, branch, { token: (env.processEnv ?? process.env).GITHUB_TOKEN ?? "" })) !== null) {
           await env.github.deleteBranch(branch);
         }
       }

@@ -268,13 +268,14 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const worktree = worktreePath(env, ctx.itemId);
     const branch = branchName(ctx.itemId);
     const head = await headSha(worktree);
-    const remote = await lsRemoteBranch(worktree, branch);
+    const token = processEnv.GITHUB_TOKEN ?? "";
+    const remote = await lsRemoteBranch(worktree, branch, { token });
     if (remote === head) return { result: { ok: true, sha: head } };
     if (remote !== null) {
       const ancestor = await isAncestor(worktree, remote, head).catch(() => false);
       if (!ancestor) return fail("BRANCH_DIVERGED");
     }
-    await pushBranch(worktree, branch);
+    await pushBranch(worktree, branch, { token });
     return { result: { ok: true, sha: head } };
   }
 

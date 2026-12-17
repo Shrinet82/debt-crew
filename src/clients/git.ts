@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { redact } from "./http.js";
 
 export const TRAILER_ITEM = "Debt-Crew-Item";
 export const TRAILER_ATTEMPT = "Debt-Crew-Attempt";
@@ -12,23 +13,44 @@ interface GitResult {
   stderr: string;
 }
 
-function run(cwd: string, args: string[]): Promise<GitResult> {
+export interface NetworkOptions {
+  token?: string;
+}
+
+export const TOKEN_ENV = "DEBT_CREW_GIT_TOKEN";
+const TOKEN_HELPER = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${TOKEN_ENV}"; }; f`;
+
+export function buildInvocation(
+  args: string[],
+  token?: string,
+  baseEnv: Record<string, string | undefined> = process.env,
+): { args: string[]; env: Record<string, string | undefined> } {
+  const env: Record<string, string | undefined> = { ...baseEnv, GIT_TERMINAL_PROMPT: "0" };
+  if (token === undefined) return { args, env };
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env[TOKEN_ENV] = token;
+  return {
+    args: ["-c", "credential.helper=", "-c", `credential.helper=${TOKEN_HELPER}`, ...args],
+    env,
+  };
+}
+
+function run(cwd: string, args: string[], token?: string): Promise<GitResult> {
+  const inv = buildInvocation(args, token);
   return new Promise((resolvePromise) => {
-    execFile(
-      "git",
-      args,
-      { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 64 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-        resolvePromise({ code, stdout: String(stdout), stderr: err && typeof err.code !== "number" ? err.message : String(stderr) });
-      },
-    );
+    execFile("git", inv.args, { cwd, env: inv.env, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+      resolvePromise({ code, stdout: String(stdout), stderr: err && typeof err.code !== "number" ? err.message : String(stderr) });
+    });
   });
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const res = await run(cwd, args);
-  if (res.code !== 0) throw new Error(`git ${args.join(" ")} failed (${res.code}): ${res.stderr.trim()}`);
+async function git(cwd: string, args: string[], token?: string): Promise<string> {
+  const res = await run(cwd, args, token);
+  if (res.code !== 0) {
+    const secrets = token ? [token] : [];
+    throw new Error(redact(`git ${args.join(" ")} failed (${res.code}): ${res.stderr.trim()}`, secrets));
+  }
   return res.stdout;
 }
 
@@ -107,8 +129,8 @@ export async function diffStat(dir: string, fromSha: string): Promise<{ files: s
   return parseNumstat(await git(dir, ["diff", "--numstat", "--no-renames", fromSha, "HEAD"]));
 }
 
-export async function lsRemoteBranch(dir: string, branch: string): Promise<string | null> {
-  const out = await git(dir, ["ls-remote", "origin", `refs/heads/${branch}`]);
+export async function lsRemoteBranch(dir: string, branch: string, opts: NetworkOptions = {}): Promise<string | null> {
+  const out = await git(dir, ["ls-remote", "origin", `refs/heads/${branch}`], opts.token ?? "");
   const sha = out.trim().split(/\s+/)[0];
   return sha ? sha : null;
 }
@@ -120,22 +142,22 @@ export async function isAncestor(dir: string, a: string, b: string): Promise<boo
   throw new Error(`git merge-base failed (${res.code}): ${res.stderr.trim()}`);
 }
 
-export async function pushBranch(dir: string, branch: string): Promise<void> {
+export async function pushBranch(dir: string, branch: string, opts: NetworkOptions = {}): Promise<void> {
   if (!branch.startsWith(BRANCH_PREFIX) || branch.length === BRANCH_PREFIX.length) {
     throw new Error(`Refusing to push branch not under ${BRANCH_PREFIX}: ${branch}`);
   }
-  await git(dir, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+  await git(dir, ["push", "origin", `HEAD:refs/heads/${branch}`], opts.token ?? "");
 }
 
 export async function statusPorcelain(dir: string): Promise<string> {
   return git(dir, ["status", "--porcelain"]);
 }
 
-export async function cloneRepo(url: string, dir: string): Promise<void> {
+export async function cloneRepo(url: string, dir: string, opts: NetworkOptions = {}): Promise<void> {
   const target = resolve(dir);
-  await git(dirname(target), ["clone", url, target]);
+  await git(dirname(target), ["clone", url, target], opts.token ?? "");
 }
 
-export async function fetchOrigin(dir: string): Promise<void> {
-  await git(dir, ["fetch", "origin"]);
+export async function fetchOrigin(dir: string, opts: NetworkOptions = {}): Promise<void> {
+  await git(dir, ["fetch", "origin"], opts.token ?? "");
 }

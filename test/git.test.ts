@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  buildInvocation,
   cleanKeepNodeModules,
   commitAll,
   diffStat,
@@ -16,6 +17,7 @@ import {
   resetHard,
   worktreeAdd,
   worktreeRemove,
+  TOKEN_ENV,
 } from "../src/clients/git.js";
 
 const sh = (cwd: string, ...args: string[]) =>
@@ -115,6 +117,37 @@ describe("git client", () => {
     await expect(pushBranch(repo, "main")).rejects.toThrow(/Refusing/);
     await expect(pushBranch(repo, "debt-crew/")).rejects.toThrow(/Refusing/);
     expect(await lsRemoteBranch(repo, "main")).toBeNull();
+  });
+
+  it("builds network invocations with the token only in the environment", () => {
+    const token = "ghp_secret123";
+    const net = buildInvocation(["fetch", "origin"], token, {});
+    expect(net.args.slice(0, 4)).toEqual([
+      "-c",
+      "credential.helper=",
+      "-c",
+      expect.stringMatching(/^credential\.helper=!f\(\)/),
+    ]);
+    expect(net.args.slice(4)).toEqual(["fetch", "origin"]);
+    expect(net.args.some((a) => a.includes(token))).toBe(false);
+    expect(net.env[TOKEN_ENV]).toBe(token);
+    expect(net.env.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(net.env.GIT_CONFIG_NOSYSTEM).toBe("1");
+  });
+
+  it("leaves local invocations untouched", () => {
+    const local = buildInvocation(["status"], undefined, {});
+    expect(local.args).toEqual(["status"]);
+    expect(local.env[TOKEN_ENV]).toBeUndefined();
+  });
+
+  it("redacts the token from network errors", async () => {
+    const token = "ghp_secret123";
+    sh(repo, "remote", "set-url", "origin", join(root, `missing-${token}.git`));
+    const err = await lsRemoteBranch(repo, "debt-crew/x", { token }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain(token);
+    expect((err as Error).message).toContain("[redacted]");
   });
 
   it("surfaces git failures", async () => {

@@ -13,14 +13,15 @@ export async function prepare(ledger: Ledger, env: CrewEnv, runId: string): Prom
   if (known) return known;
 
   const target = targetDir(env);
+  const pe = env.processEnv ?? process.env;
+  const token = pe.GITHUB_TOKEN ?? "";
   const { repo, defaultBranch, installCmd } = env.config.target;
   if (!existsSync(target)) {
     mkdirSync(env.workDir, { recursive: true });
-    await cloneRepo(env.cloneUrl ?? `https://github.com/${repo}.git`, target);
+    await cloneRepo(env.cloneUrl ?? `https://github.com/${repo}.git`, target, { token });
   }
-  await fetchOrigin(target);
+  await fetchOrigin(target, { token });
   await resetHard(target, `origin/${defaultBranch}`);
-  const pe = env.processEnv ?? process.env;
   const install = await runShell(installCmd, target, {
     PATH: pe.PATH ?? "/usr/bin:/bin",
     HOME: pe.HOME ?? "/tmp",
