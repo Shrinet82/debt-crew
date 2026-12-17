@@ -87,7 +87,8 @@ describe("night loop", () => {
     expect(eventTypes(h, "night-2026-12-17").at(-2)).toBe("window_end");
     h.withLedger((l) => claimItem(l, ITEM_ID));
     expect(await runAt(h, late, ["--run-id", "night-2026-12-17"]).code).toBe(0);
-    expect(h.withLedger((l) => getItem(l, ITEM_ID)?.status)).toBe("kept");
+    expect(h.withLedger((l) => getItem(l, ITEM_ID)?.status)).toBe("rejected");
+    expect(h.withLedger((l) => listOutcomes(l, ITEM_ID)[0]?.reasonCode)).toBe("WINDOW_END");
     expect(eventTypes(h, "night-2026-12-17")).toContain("closeout");
   }, T);
 

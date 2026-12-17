@@ -39,6 +39,7 @@ export interface HarnessOptions {
   neverAnalysed?: boolean;
   divergeRemote?: boolean;
   tirionBin?: string;
+  runsPerNight?: number;
 }
 
 export interface Harness {
@@ -101,7 +102,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         bin: options.tirionBin ?? FAKE_TIRION,
         profile: "p",
         model: "m",
-        runsPerNight: 15,
+        runsPerNight: options.runsPerNight ?? 15,
         timeoutSeconds: 60,
       },
     }),

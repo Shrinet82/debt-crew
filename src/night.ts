@@ -11,7 +11,8 @@ import { ATTEMPT_STEPS, runAttempt, type AttemptStepName } from "./crew/attempt.
 import { closeout } from "./crew/closeout.js";
 import { defaultSleep, type CrewEnv, type GithubApi, type SonarApi } from "./crew/env.js";
 import { prepare } from "./crew/prepare.js";
-import { parseTirionPids } from "./crew/pure.js";
+import { HEARTBEAT_MS, startHeartbeat, type HeartbeatTimers } from "./crew/heartbeat.js";
+import { firstLine, parseTirionPids } from "./crew/pure.js";
 import { createRealDeps } from "./crew/steps.js";
 import { canStartAttempt, runDateOf, windowFor, type RunWindow } from "./crew/window.js";
 import {
@@ -19,12 +20,17 @@ import {
   closeLedger,
   countQueued,
   createRun,
+  fixerAvailable,
   insertItem,
   interruptRunning,
   listItemIds,
+  listOutcomes,
   nextItem,
   openLedger,
   recordEvent,
+  recordOutcome,
+  runningStepOf,
+  unexitedStartLastEvent,
   type Ledger,
   type RunKind,
 } from "./ledger/db.js";
@@ -39,6 +45,9 @@ export interface NightOptions {
   crew?: Partial<CrewEnv>;
   listProcesses?: () => Promise<string>;
   killProcess?: (pid: number) => void;
+  tirionVersion?: (bin: string) => Promise<string>;
+  heartbeatMs?: number;
+  heartbeatTimers?: HeartbeatTimers;
   out?: (text: string) => void;
 }
 
@@ -62,6 +71,17 @@ function listProcessesDefault(): Promise<string> {
   return new Promise((resolvePromise) => {
     execFile(PS_BIN, ["-eo", "pid,args"], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       resolvePromise(err ? "" : String(stdout));
+    });
+  });
+}
+
+const VERSION_TIMEOUT_MS = 10_000;
+const CRASH_LOOP_AT = 2;
+
+function tirionVersionDefault(bin: string): Promise<string> {
+  return new Promise((resolvePromise) => {
+    execFile(bin, ["--version"], { timeout: VERSION_TIMEOUT_MS }, (err, stdout) => {
+      resolvePromise(err ? "unknown" : firstLine(String(stdout)));
     });
   });
 }
@@ -90,6 +110,15 @@ export async function startupRepair(
   for (const row of interrupted) {
     const n = stepNumber(row.step);
     if (n === null) continue;
+    if (kind === "night" && row.interruptedCount >= CRASH_LOOP_AT) {
+      recordOutcome(ledger, {
+        itemId: row.itemId,
+        attempt: row.attempt,
+        verdict: "REJECT",
+        reasonCode: "CRASH_LOOP",
+      });
+      continue;
+    }
     recordEvent(ledger, {
       runId,
       type: "resumed",
@@ -166,7 +195,9 @@ export async function runNight(options: NightOptions): Promise<number> {
     onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
   });
 
+  let stopHeartbeat = (): void => {};
   const exit = (code: number): number => {
+    stopHeartbeat();
     recordEvent(ledger, { runId, type: "process_exited", detail: { code } });
     closeLedger(ledger);
     return code;
@@ -202,7 +233,31 @@ export async function runNight(options: NightOptions): Promise<number> {
 
   secrets.push(config.env.githubToken, config.env.sonarToken);
   createRun(ledger, runId, kind);
-  recordEvent(ledger, { runId, type: "process_started", detail: { pid: process.pid } });
+  const stoppedAt = unexitedStartLastEvent(ledger);
+  if (stoppedAt !== null) {
+    recordEvent(ledger, { runId, type: "stopped_between", detail: { from: stoppedAt, to: ledger.now() } });
+  }
+  const version = await (options.tirionVersion ?? tirionVersionDefault)(config.tirion.bin);
+  recordEvent(ledger, {
+    runId,
+    type: "process_started",
+    detail: { pid: process.pid, tirionVersion: firstLine(version) },
+  });
+  let inFlight: string | null = null;
+  stopHeartbeat = startHeartbeat(
+    () =>
+      recordEvent(ledger, {
+        runId,
+        type: "heartbeat",
+        detail: {
+          queued: countQueued(ledger),
+          inFlightItem: inFlight,
+          step: inFlight === null ? null : runningStepOf(ledger, inFlight),
+        },
+      }),
+    options.heartbeatMs ?? HEARTBEAT_MS,
+    options.heartbeatTimers,
+  );
   try {
     const maxItems = values["max-items"] === undefined ? config.tirion.runsPerNight : Number(values["max-items"]);
     if (!Number.isInteger(maxItems) || maxItems < 0) throw new Error("--max-items must be a non-negative integer");
@@ -212,6 +267,7 @@ export async function runNight(options: NightOptions): Promise<number> {
       repoRoot: options.repoRoot,
       dataDir,
       workDir: config.workDir,
+      window: { drainBy: window.drainBy, attemptCutoff: window.attemptCutoff },
       github:
         options.clients?.github ??
         createGithubClient({ token: config.env.githubToken, repo: config.target.repo }),
@@ -244,16 +300,30 @@ export async function runNight(options: NightOptions): Promise<number> {
       if (closed.size >= maxItems) return exit(0);
 
       const item = nextItem(ledger);
-      if (item && (item.status === "claimed" || canStart)) {
-        await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId });
-        await closeout(ledger, crew, item.id, runId);
+      const fixerOpen = fixerAvailable(ledger, runId, config.tirion.runsPerNight);
+      if (item && (item.status === "claimed" || (canStart && fixerOpen))) {
+        inFlight = item.id;
+        try {
+          const crashed = listOutcomes(ledger, item.id).some((o) => o.reasonCode === "CRASH_LOOP");
+          if (!crashed) await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId });
+          await closeout(ledger, crew, item.id, runId);
+        } finally {
+          inFlight = null;
+        }
         closed.add(item.id);
         if (startedLate) break;
         continue;
       }
-      if (item) {
+      if (item && !(canStart && !fixerOpen)) {
         // A queued item that may no longer start: only the window end is left.
         break;
+      }
+      if (item) {
+        // The fixer budget is spent or the fixer is stopped: wait out the window.
+        if (kind === "demo" || window.attemptCutoff === null) return exit(0);
+        const wait = Math.min(EMPTY_QUEUE_POLL_MS, window.attemptCutoff.getTime() - nowMs());
+        await sleep(Math.max(wait, 1));
+        continue;
       }
       if (kind === "demo" || window.attemptCutoff === null) return exit(0);
       if (!canStart) break;

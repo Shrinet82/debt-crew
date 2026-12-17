@@ -5,8 +5,8 @@ const retryable: ReasonCode[] = ["BUILD_FAIL", "TEST_FAIL", "LINT_FAIL", "DIFF_T
 const pausing: ReasonCode[] = [...retryable, "TIRION_NO_CHANGE", "NEEDS_PERMISSION", "TIRION_TIMEOUT"];
 
 describe("REASONS", () => {
-  it("has 20 codes", () => {
-    expect(Object.keys(REASONS)).toHaveLength(20);
+  it("has 21 codes", () => {
+    expect(Object.keys(REASONS)).toHaveLength(21);
     expect(KEEP).toBe("KEEP");
   });
   for (const [code, info] of Object.entries(REASONS)) {

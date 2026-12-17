@@ -384,6 +384,74 @@ export function countQueued(ledger: Ledger): number {
   return row.n;
 }
 
+export interface FixerState {
+  runsUsed: number;
+  stoppedReason: string | null;
+}
+
+export function getFixerState(ledger: Ledger, runId: string): FixerState {
+  const row = ledger.db
+    .prepare("SELECT runs_used, stopped_reason FROM fixer_state WHERE run_id = ?")
+    .get(runId) as { runs_used: number; stopped_reason: string | null } | undefined;
+  return { runsUsed: row?.runs_used ?? 0, stoppedReason: row?.stopped_reason ?? null };
+}
+
+export function fixerAvailable(ledger: Ledger, runId: string, runsPerNight: number): boolean {
+  const state = getFixerState(ledger, runId);
+  return state.stoppedReason === null && state.runsUsed < runsPerNight;
+}
+
+export function stopFixer(ledger: Ledger, runId: string, reason: string): void {
+  ledger.db
+    .prepare(
+      `INSERT INTO fixer_state (run_id, runs_used, stopped_reason) VALUES (?, 0, ?)
+       ON CONFLICT (run_id) DO UPDATE SET stopped_reason = excluded.stopped_reason`,
+    )
+    .run(runId, reason);
+}
+
+/**
+ * Spends one Tirion launch and marks the step as started in a single transaction.
+ * Returns false, changing nothing, when the budget is spent or the fixer is stopped.
+ */
+export function reserveFixerRun(
+  ledger: Ledger,
+  runId: string,
+  key: StepKey,
+  runsPerNight: number,
+): boolean {
+  const reserve = ledger.db.transaction((): boolean => {
+    if (!fixerAvailable(ledger, runId, runsPerNight)) return false;
+    incrementRunsUsed(ledger, runId);
+    startStep(ledger, key);
+    return true;
+  });
+  return reserve();
+}
+
+export function runningStepOf(ledger: Ledger, itemId: string): string | null {
+  const row = ledger.db
+    .prepare("SELECT step FROM steps WHERE item_id = ? AND status = 'running' ORDER BY rowid DESC LIMIT 1")
+    .get(itemId) as { step: string } | undefined;
+  return row?.step ?? null;
+}
+
+/** Time of the last event when the latest process_started has no later process_exited. */
+export function unexitedStartLastEvent(ledger: Ledger): string | null {
+  const started = ledger.db
+    .prepare("SELECT id FROM events WHERE type = 'process_started' ORDER BY id DESC LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!started) return null;
+  const exited = ledger.db
+    .prepare("SELECT 1 AS one FROM events WHERE type = 'process_exited' AND id > ? LIMIT 1")
+    .get(started.id);
+  if (exited) return null;
+  const last = ledger.db.prepare("SELECT ts_utc FROM events ORDER BY id DESC LIMIT 1").get() as {
+    ts_utc: string;
+  };
+  return last.ts_utc;
+}
+
 export function incrementRunsUsed(ledger: Ledger, runId: string): number {
   ledger.db
     .prepare(

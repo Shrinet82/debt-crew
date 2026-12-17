@@ -22,9 +22,11 @@ import { classifyTirion, type TirionAction } from "../classify-tirion.js";
 import {
   claimItem,
   getItem,
+  getFixerState,
   getStep,
-  incrementRunsUsed,
   recordEvent,
+  reserveFixerRun,
+  stopFixer,
   type Json,
 } from "../ledger/db.js";
 import type { ReasonCode } from "../reasons.js";
@@ -46,6 +48,9 @@ import {
   buildPrBody,
   countTargetIssues,
   cut,
+  deadlineOf,
+  FAST_FAILURES_TO_STOP,
+  isFastFailure,
   numberedExcerpt,
   outOfScopeFiles,
 } from "./pure.js";
@@ -66,6 +71,9 @@ interface StoredIssue {
   line: number | null;
   message: string;
 }
+
+const FIXER_STOPPED_TEXT =
+  "The fixer failed twice in a row within a minute; it may have hit a usage limit or lost its sign-in.";
 
 const fail = (reasonCode: string): StepOutput => ({ result: { ok: false, reasonCode } });
 
@@ -133,6 +141,23 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     await cleanKeepNodeModules(worktree);
   }
 
+  let fastFailures = 0;
+  function trackLaunch(ctx: StepContext, run: TirionRun): void {
+    fastFailures = isFastFailure(run.elapsedMs, run.result?.usage) ? fastFailures + 1 : 0;
+    if (fastFailures < FAST_FAILURES_TO_STOP) return;
+    const runId = ctx.runId ?? ctx.itemId;
+    if (getFixerState(ctx.ledger, runId).stoppedReason !== null) return;
+    stopFixer(ctx.ledger, runId, "circuit_breaker");
+    recordEvent(ctx.ledger, {
+      runId: ctx.runId,
+      type: "needs_you",
+      itemId: ctx.itemId,
+      attempt: ctx.attempt,
+      step: "fixed",
+      detail: FIXER_STOPPED_TEXT,
+    });
+  }
+
   async function fixed(ctx: StepContext): Promise<StepOutput> {
     const row = itemOf(ctx);
     const worktree = worktreePath(env, ctx.itemId);
@@ -140,6 +165,13 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (existing) {
       return { result: { ok: true, sha: existing, summary: "" } };
     }
+    const cutoff = env.window?.attemptCutoff ?? null;
+    if (cutoff !== null && now() >= cutoff.getTime()) return fail("WINDOW_END");
+    const fixerRunId = ctx.runId ?? ctx.itemId;
+    const stepKey = { itemId: ctx.itemId, attempt: ctx.attempt, step: "fixed" };
+    const reserve = (): boolean =>
+      reserveFixerRun(ctx.ledger, fixerRunId, stepKey, cfg.tirion.runsPerNight);
+    if (!reserve()) return fail("BUDGET_SPENT");
     const base = startSha(ctx);
     await cleanWorktree(worktree, base);
 
@@ -158,7 +190,6 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     mkdirSync(dirname(promptFile), { recursive: true });
     mkdirSync(dirname(resultFile), { recursive: true });
     writeFileSync(promptFile, prompt);
-    incrementRunsUsed(ctx.ledger, ctx.runId ?? ctx.itemId);
 
     const runOnce = async (): Promise<{ run: TirionRun; action: TirionAction }> => {
       const run = await tirion({
@@ -168,6 +199,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         promptFile,
         env: processEnv,
       });
+      trackLaunch(ctx, run);
       recordEvent(ctx.ledger, {
         runId: ctx.runId,
         type: "model_usage",
@@ -192,6 +224,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (action.kind === "retry_once") {
       await sleep(retryWaitMs);
       await cleanWorktree(worktree, base);
+      if (!reserve()) return fail("BUDGET_SPENT");
       ({ run, action } = await runOnce());
       if (action.kind === "retry_once") action = { kind: "end", reasonCode: "TIRION_FAILED" };
     }
@@ -313,7 +346,11 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (number === null || sha === null) return fail("INFRA_FAIL");
     const projectKey = cfg.sonar.targetProjectKey;
     const started = getStep(ctx.ledger, { ...ctx, step: "sonar_checked" })?.firstStartedUtc;
-    const deadline = (started ? Date.parse(started) : now()) + cfg.sonar.timeoutMinutes * 60_000;
+    const deadline = deadlineOf(
+      started ? Date.parse(started) : now(),
+      cfg.sonar.timeoutMinutes,
+      env.window?.drainBy ?? null,
+    );
 
     let analysed = false;
     for (;;) {
@@ -322,7 +359,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         analysed = true;
         break;
       }
-      if (now() >= deadline) break;
+      if (now() >= deadline.at) break;
       await sleep(cfg.sonar.pollSeconds * 1000);
     }
     if (!analysed) {
@@ -330,6 +367,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         result: {
           ok: true,
           timedOut: true,
+          windowEnd: deadline.windowEnd,
           newSonarIssues: null,
           gateStatus: null,
           targetIssuesPresent: null,
@@ -360,6 +398,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     }
     const local = asRecord(ctx.prior("local_checks"));
     const sonar = asRecord(ctx.prior("sonar_checked"));
+    if (sonar.windowEnd === true) return { result: { verdict: "REJECT", reason_code: "WINDOW_END" } };
     const gate = asString(sonar.gateStatus);
     const checks: Checks = {
       buildExit: asNumber(local.buildExit),

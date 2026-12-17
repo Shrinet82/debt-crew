@@ -27,6 +27,7 @@ export interface CrewEnv {
   nowMs?: () => number;
   retryWaitMs?: number;
   processEnv?: Record<string, string | undefined>;
+  window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }
 
 export const RETRY_WAIT_MS = 2 * 60 * 1000;
