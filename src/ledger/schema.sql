@@ -1,0 +1,56 @@
+CREATE TABLE IF NOT EXISTS runs (
+  run_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('night', 'chaos', 'test', 'demo')),
+  started_utc TEXT NOT NULL,
+  ended_utc TEXT
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  rule_key TEXT NOT NULL,
+  file TEXT NOT NULL,
+  issue_keys TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'claimed', 'kept', 'rejected', 'window_end')),
+  base_sha TEXT
+);
+
+CREATE TABLE IF NOT EXISTS steps (
+  item_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  step TEXT NOT NULL,
+  status TEXT NOT NULL
+    CHECK (status IN ('pending', 'running', 'done', 'skipped', 'interrupted')),
+  interrupted_count INTEGER NOT NULL DEFAULT 0,
+  result TEXT,
+  first_started_utc TEXT,
+  finished_utc TEXT,
+  PRIMARY KEY (item_id, attempt, step)
+);
+
+CREATE TABLE IF NOT EXISTS outcomes (
+  item_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  reason_code TEXT,
+  human_decision TEXT,
+  PRIMARY KEY (item_id, attempt)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY,
+  ts_utc TEXT NOT NULL,
+  run_id TEXT,
+  type TEXT NOT NULL,
+  item_id TEXT,
+  attempt INTEGER,
+  step TEXT,
+  detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fixer_state (
+  run_id TEXT PRIMARY KEY,
+  runs_used INTEGER NOT NULL DEFAULT 0,
+  stopped_reason TEXT
+);

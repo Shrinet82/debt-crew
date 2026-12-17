@@ -1,0 +1,418 @@
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { buildFixerPrompt } from "../agents/fixer-prompt.js";
+import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
+import {
+  cleanKeepNodeModules,
+  commitAll,
+  diffStat,
+  findTrailerCommit,
+  headSha,
+  isAncestor,
+  lsRemoteBranch,
+  pushBranch,
+  resetHard,
+  statusPorcelain,
+  TRAILER_ATTEMPT,
+  TRAILER_ITEM,
+  worktreeAdd,
+} from "../clients/git.js";
+import type { SonarIssue } from "../clients/sonar.js";
+import { classifyTirion, type TirionAction } from "../classify-tirion.js";
+import {
+  claimItem,
+  getItem,
+  getStep,
+  incrementRunsUsed,
+  recordEvent,
+  type Json,
+} from "../ledger/db.js";
+import type { ReasonCode } from "../reasons.js";
+import { decideVerdict, type Checks } from "../verdict.js";
+import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
+import {
+  branchName,
+  defaultSleep,
+  RETRY_WAIT_MS,
+  targetDir,
+  worktreePath,
+  type CrewEnv,
+} from "./env.js";
+import {
+  asNumber,
+  asRecord,
+  asString,
+  asStringArray,
+  buildPrBody,
+  countTargetIssues,
+  cut,
+  numberedExcerpt,
+  outOfScopeFiles,
+} from "./pure.js";
+import { checkEnv, runShell, tail } from "./shell.js";
+import type { StepOutput } from "./step.js";
+
+export class FixerMisconfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FixerMisconfiguredError";
+  }
+}
+
+interface StoredIssue {
+  key: string;
+  rule: string;
+  file: string;
+  line: number | null;
+  message: string;
+}
+
+const fail = (reasonCode: string): StepOutput => ({ result: { ok: false, reasonCode } });
+
+function storedIssues(ctx: StepContext): StoredIssue[] {
+  const raw = asRecord(ctx.prior("claimed")).issues;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((entry) => {
+    const r = asRecord(entry);
+    return {
+      key: asString(r.key) ?? "",
+      rule: asString(r.rule) ?? "",
+      file: asString(r.file) ?? "",
+      line: asNumber(r.line),
+      message: asString(r.message) ?? "",
+    };
+  });
+}
+
+function toSonarIssue(i: StoredIssue): SonarIssue {
+  return { ...i, severity: "", type: "", component: i.file };
+}
+
+function ensureExcluded(repoDir: string, pattern: string): void {
+  const file = join(repoDir, ".git", "info", "exclude");
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (current.split("\n").includes(pattern)) return;
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${current === "" || current.endsWith("\n") ? "" : "\n"}${pattern}\n`);
+}
+
+function linkNodeModules(target: string, worktree: string): void {
+  const source = join(target, "node_modules");
+  const link = join(worktree, "node_modules");
+  if (!existsSync(source)) return;
+  try {
+    lstatSync(link);
+    return;
+  } catch {
+    symlinkSync(source, link);
+  }
+}
+
+export function createRealDeps(env: CrewEnv): AttemptDeps {
+  const cfg = env.config;
+  const sleep = env.sleep ?? defaultSleep;
+  const now = env.nowMs ?? Date.now;
+  const tirion = env.runTirion ?? runTirion;
+  const retryWaitMs = env.retryWaitMs ?? RETRY_WAIT_MS;
+  const processEnv = env.processEnv ?? process.env;
+  const target = targetDir(env);
+
+  const itemOf = (ctx: StepContext) => {
+    const row = getItem(ctx.ledger, ctx.itemId);
+    if (!row) throw new Error(`unknown item ${ctx.itemId}`);
+    return row;
+  };
+  const startSha = (ctx: StepContext): string => {
+    const sha = itemOf(ctx).baseSha;
+    if (!sha) throw new Error(`item ${ctx.itemId} has no base_sha`);
+    return sha;
+  };
+
+  async function cleanWorktree(worktree: string, sha: string): Promise<void> {
+    await resetHard(worktree, sha);
+    await cleanKeepNodeModules(worktree);
+  }
+
+  async function fixed(ctx: StepContext): Promise<StepOutput> {
+    const row = itemOf(ctx);
+    const worktree = worktreePath(env, ctx.itemId);
+    const existing = await findTrailerCommit(worktree, ctx.itemId, ctx.attempt);
+    if (existing) {
+      return { result: { ok: true, sha: existing, summary: "" } };
+    }
+    const base = startSha(ctx);
+    await cleanWorktree(worktree, base);
+
+    const issues = storedIssues(ctx);
+    const filePath = join(worktree, row.file);
+    const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
+    const prompt = buildFixerPrompt({
+      item: { rule: row.ruleKey, file: row.file },
+      issues: issues.map(toSonarIssue),
+      fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),
+      ruleName: row.ruleKey,
+      limits: cfg.limits,
+    });
+    const promptFile = resolve(env.dataDir, "prompts", `${ctx.itemId}-${ctx.attempt}.md`);
+    const resultFile = resolve(env.dataDir, "results", `${ctx.itemId}-${ctx.attempt}.json`);
+    mkdirSync(dirname(promptFile), { recursive: true });
+    mkdirSync(dirname(resultFile), { recursive: true });
+    writeFileSync(promptFile, prompt);
+    incrementRunsUsed(ctx.ledger, ctx.runId ?? ctx.itemId);
+
+    const runOnce = async (): Promise<{ run: TirionRun; action: TirionAction }> => {
+      const run = await tirion({
+        tirion: cfg.tirion,
+        worktree,
+        resultFile,
+        promptFile,
+        env: processEnv,
+      });
+      recordEvent(ctx.ledger, {
+        runId: ctx.runId,
+        type: "model_usage",
+        itemId: ctx.itemId,
+        attempt: ctx.attempt,
+        step: "fixed",
+        detail: (run.result?.usage ?? null) as Json,
+      });
+      const hasDiff = (await statusPorcelain(worktree)).trim().length > 0;
+      const action = classifyTirion({
+        exitCode: run.exitCode,
+        signal: run.signal,
+        elapsedMs: run.elapsedMs,
+        timeoutSeconds: cfg.tirion.timeoutSeconds,
+        classification: run.result?.exit_classification ?? null,
+        hasDiff,
+      });
+      return { run, action };
+    };
+
+    let { run, action } = await runOnce();
+    if (action.kind === "retry_once") {
+      await sleep(retryWaitMs);
+      await cleanWorktree(worktree, base);
+      ({ run, action } = await runOnce());
+      if (action.kind === "retry_once") action = { kind: "end", reasonCode: "TIRION_FAILED" };
+    }
+    if (action.kind === "misconfigured") {
+      throw new FixerMisconfiguredError(`tirion exited with ${String(run.exitCode)}`);
+    }
+    if (action.kind === "end") return fail(action.reasonCode);
+
+    const sha = await commitAll(worktree, `fix(${row.file}): ${row.ruleKey} (debt-crew)`, {
+      [TRAILER_ITEM]: ctx.itemId,
+      [TRAILER_ATTEMPT]: String(ctx.attempt),
+    });
+    recordEvent(ctx.ledger, {
+      runId: ctx.runId,
+      type: "handoff",
+      itemId: ctx.itemId,
+      attempt: ctx.attempt,
+      detail: { from: "fixer", to: "gatekeeper" },
+    });
+    return { result: { ok: true, sha, summary: cut(String(run.result?.final_text ?? "")) } };
+  }
+
+  async function localChecks(ctx: StepContext): Promise<StepOutput> {
+    const row = itemOf(ctx);
+    const worktree = worktreePath(env, ctx.itemId);
+    const exits: Record<"build" | "test" | "lint", number | null> = {
+      build: null,
+      test: null,
+      lint: null,
+    };
+    const tails: Record<string, string> = {};
+    const commands = [
+      ["build", cfg.target.buildCmd],
+      ["test", cfg.target.testCmd],
+      ["lint", cfg.target.lintCmd],
+    ] as const;
+    for (const [name, command] of commands) {
+      const res = await runShell(command, worktree, checkEnv());
+      exits[name] = res.exitCode;
+      tails[name] = tail(res.output);
+      if (res.exitCode !== 0) break;
+    }
+    const stat = await diffStat(worktree, startSha(ctx));
+    const outOfScope = outOfScopeFiles(stat.files, row.file);
+    const checks: Checks = {
+      buildExit: exits.build,
+      testExit: exits.test,
+      lintExit: exits.lint,
+      infraError: false,
+      filesChanged: stat.files.length,
+      linesChanged: stat.linesChanged,
+      outOfScopeFiles: outOfScope,
+      newSonarIssues: 0,
+      gateStatus: "OK",
+      targetIssuesPresent: 0,
+    };
+    const decision = decideVerdict(checks, cfg.limits);
+    return {
+      result: {
+        ok: decision.verdict === "KEEP",
+        reasonCode: decision.reasonCode,
+        buildExit: exits.build,
+        testExit: exits.test,
+        lintExit: exits.lint,
+        filesChanged: stat.files.length,
+        linesChanged: stat.linesChanged,
+        outOfScopeFiles: outOfScope,
+        output: tails,
+      },
+    };
+  }
+
+  async function pushed(ctx: StepContext): Promise<StepOutput> {
+    const worktree = worktreePath(env, ctx.itemId);
+    const branch = branchName(ctx.itemId);
+    const head = await headSha(worktree);
+    const token = processEnv.GITHUB_TOKEN ?? "";
+    const remote = await lsRemoteBranch(worktree, branch, { token });
+    if (remote === head) return { result: { ok: true, sha: head } };
+    if (remote !== null) {
+      const ancestor = await isAncestor(worktree, remote, head).catch(() => false);
+      if (!ancestor) return fail("BRANCH_DIVERGED");
+    }
+    await pushBranch(worktree, branch, { token });
+    return { result: { ok: true, sha: head } };
+  }
+
+  async function prOpened(ctx: StepContext): Promise<StepOutput> {
+    const before = ctx.prior("pushed");
+    if (isNotOk(before)) return fail(asString(asRecord(before).reasonCode) ?? "INFRA_FAIL");
+    const row = itemOf(ctx);
+    const branch = branchName(ctx.itemId);
+    const found = await env.github.findPullRequestsByHead(branch);
+    let number = (found.find((p) => p.state === "open") ?? found[0])?.number;
+    if (number === undefined) {
+      const issues = storedIssues(ctx);
+      const opened = await env.github.openPullRequest({
+        head: branch,
+        base: cfg.target.defaultBranch,
+        title: `fix(${row.file}): ${row.ruleKey} (debt-crew)`,
+        body: buildPrBody({
+          rule: row.ruleKey,
+          file: row.file,
+          issues,
+          summary: asString(asRecord(ctx.prior("fixed")).summary) ?? "",
+        }),
+      });
+      number = opened.number;
+    }
+    await env.github.ensureLabels(number, ["debt-crew"]);
+    return { result: { ok: true, number } };
+  }
+
+  async function sonarChecked(ctx: StepContext): Promise<StepOutput> {
+    const before = ctx.prior("pr_opened");
+    if (isNotOk(before)) return fail(asString(asRecord(before).reasonCode) ?? "INFRA_FAIL");
+    const number = asNumber(asRecord(before).number);
+    const sha = asString(asRecord(ctx.prior("pushed")).sha);
+    if (number === null || sha === null) return fail("INFRA_FAIL");
+    const projectKey = cfg.sonar.targetProjectKey;
+    const started = getStep(ctx.ledger, { ...ctx, step: "sonar_checked" })?.firstStartedUtc;
+    const deadline = (started ? Date.parse(started) : now()) + cfg.sonar.timeoutMinutes * 60_000;
+
+    let analysed = false;
+    for (;;) {
+      const analysis = await env.sonar.pullRequestAnalysis(projectKey, number);
+      if (analysis && analysis.commitSha === sha) {
+        analysed = true;
+        break;
+      }
+      if (now() >= deadline) break;
+      await sleep(cfg.sonar.pollSeconds * 1000);
+    }
+    if (!analysed) {
+      return {
+        result: {
+          ok: true,
+          timedOut: true,
+          newSonarIssues: null,
+          gateStatus: null,
+          targetIssuesPresent: null,
+        },
+      };
+    }
+    const gate = await env.sonar.pullRequestGate(projectKey, number);
+    const found = await env.sonar.pullRequestNewIssues(projectKey, number);
+    const target = countTargetIssues(storedIssues(ctx), found);
+    return {
+      result: {
+        ok: true,
+        timedOut: false,
+        newSonarIssues: found.length - target,
+        gateStatus: gate === "OK" ? "OK" : "ERROR",
+        targetIssuesPresent: target,
+      },
+    };
+  }
+
+  function verdict(ctx: StepContext): StepOutput {
+    for (const step of ["fixed", "local_checks", "pushed", "pr_opened", "sonar_checked"] as const) {
+      const result = ctx.prior(step);
+      if (isNotOk(result) || result === null) {
+        const code = asString(asRecord(result).reasonCode) ?? "INFRA_FAIL";
+        return { result: { verdict: "REJECT", reason_code: code } };
+      }
+    }
+    const local = asRecord(ctx.prior("local_checks"));
+    const sonar = asRecord(ctx.prior("sonar_checked"));
+    const gate = asString(sonar.gateStatus);
+    const checks: Checks = {
+      buildExit: asNumber(local.buildExit),
+      testExit: asNumber(local.testExit),
+      lintExit: asNumber(local.lintExit),
+      infraError: false,
+      filesChanged: asNumber(local.filesChanged) ?? 0,
+      linesChanged: asNumber(local.linesChanged) ?? 0,
+      outOfScopeFiles: asStringArray(local.outOfScopeFiles),
+      newSonarIssues: asNumber(sonar.newSonarIssues),
+      gateStatus: gate === "OK" || gate === "ERROR" ? gate : null,
+      targetIssuesPresent: asNumber(sonar.targetIssuesPresent),
+    };
+    const decision = decideVerdict(checks, cfg.limits);
+    const code: ReasonCode | null = decision.reasonCode;
+    return { result: { verdict: decision.verdict, reason_code: code } };
+  }
+
+  return {
+    async claimed(ctx) {
+      const row = itemOf(ctx);
+      claimItem(ctx.ledger, row.id);
+      recordEvent(ctx.ledger, {
+        runId: ctx.runId,
+        type: "handoff",
+        itemId: ctx.itemId,
+        attempt: ctx.attempt,
+        detail: { from: "dispatcher", to: "fixer" },
+      });
+      const all = await env.sonar.searchIssues({
+        projectKey: cfg.sonar.targetProjectKey,
+        types: cfg.filters.types,
+        severities: cfg.filters.severities,
+      });
+      const keys = new Set(row.issueKeys);
+      const issues = all
+        .filter((i) => keys.has(i.key))
+        .map((i) => ({ key: i.key, rule: i.rule, file: i.file, line: i.line, message: i.message }));
+      return { result: { ok: true, issues } };
+    },
+    async worktree(ctx) {
+      const path = worktreePath(env, ctx.itemId);
+      const sha = startSha(ctx);
+      await worktreeAdd(target, path, sha);
+      ensureExcluded(target, "/node_modules");
+      linkNodeModules(target, path);
+      return { result: { ok: true, path, startSha: sha } };
+    },
+    fixed,
+    local_checks: localChecks,
+    pushed,
+    pr_opened: prOpened,
+    sonar_checked: sonarChecked,
+    verdict: (ctx) => verdict(ctx),
+  };
+}

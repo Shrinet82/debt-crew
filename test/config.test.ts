@@ -118,7 +118,7 @@ describe("loadConfig", () => {
 
   it("loads the example file", () => {
     const c = loadConfig("debt-crew.config.example.json", fullEnv);
-    expect(c.target.repo).toBe("your-user/your-repo");
+    expect(c.target.repo).toBe("Shrinet82/highlight.js");
   });
 
   it("exports the config exit code", () => {

@@ -92,9 +92,34 @@ Night A so that it does not enter the crew's ledger import.
 
 ## Check: a1 (Tirion through `CommandSubagentRunner`)
 
-Not run yet. It needs the fixer's runner code (brief to come).
+**Passed.** Code from brief 03 (`src/agents/tirion-runner.ts`,
+`src/cli/tirion-once.ts`); live run by hand with the Claude plan profile:
+
+- `node dist/cli/tirion-once.js` ran real Tirion through Omega's
+  `CommandSubagentRunner` (local sandbox, `inheritEnv: false`) on
+  `javascript:S905` in `src/languages/pgsql.js`.
+- The call lasted as long as Tirion (45.5 s) and returned its exit code:
+  `{"exitCode":0,"status":"completed","classification":"success"}`.
+- `--cd <abs worktree>` appears in Tirion's process arguments, and Tirion
+  runs as its own process-group leader. So start-up repair can find a
+  leftover Tirion by its worktree path. No wrapper script is needed.
+- Tirion's environment: `HOME`, `PATH`, plus `TMP`, `TMPDIR`, `TEMP` and
+  `_OMEGA_SBX_REAP_ID`, which Omega's local sandbox always adds. No caller
+  variable (tokens) reaches Tirion; a test checks this.
+- `exit_classification` values seen so far: `success`, `failure` (provider
+  not signed in), `permission_fail` (an ask under `fail-on-ask`).
+- The fix itself was sound: it deleted a dead string expression and kept
+  behaviour.
+
+The `proc.ts` fallback is not needed.
 
 ## Check: gate (this repo)
 
 Not run yet. This document's pull request is the first one the crew repo's
 gate sees.
+
+## Live end-to-end runs (Dec 17)
+
+- `test-b2`: item d1f20f0a0f (S2871, freedesktop.js) went from scout to KEEP in 2.5 min. Fork PR #2, gate OK, 0 new issues.
+- `test-b3`: item a8143be0b3 (S2871, css-shared.js) KEEP. Fork PR #3.
+- `test-b3b` (pull the plug): item 4bf6795793 (S6861, java.js). `kill -9` at 07:45:26 UTC while `sonar_checked` was running. On restart with the same run id, the ledger logged `resumed` ("step 7 of 8") and 6 `skipped_done`. Then only `sonar_checked`, `verdict` and `closeout` ran. Result: KEEP, still one PR (#4), no step done twice. `interrupted_count` stayed 0 because test runs don't count toward the night circuit breaker; that is the intended behaviour.
