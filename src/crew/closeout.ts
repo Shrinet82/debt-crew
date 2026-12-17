@@ -1,7 +1,7 @@
 import { lsRemoteBranch, worktreeRemove } from "../clients/git.js";
 import { getItem, listOutcomes, recordEvent, setItemStatus, type Ledger } from "../ledger/db.js";
 import { KEEP } from "../reasons.js";
-import { branchName, REJECTED_LABEL, targetDir, worktreePath, type CrewEnv } from "./env.js";
+import { BENCH_LABEL, branchName, REJECTED_LABEL, targetDir, worktreePath, type CrewEnv } from "./env.js";
 import { runStep } from "./step.js";
 
 export const CLOSEOUT_ATTEMPT = 0;
@@ -24,11 +24,13 @@ export async function closeout(
       const kept = last?.verdict === KEEP;
       const target = targetDir(env);
       const branch = branchName(itemId);
-      if (!kept) {
+      const bench = item.benchOf !== null;
+      const label = bench ? BENCH_LABEL : REJECTED_LABEL;
+      if (!kept || bench) {
         const prs = await env.github.findPullRequestsByHead(branch);
         for (const pr of prs) {
-          if (!pr.labels.includes(REJECTED_LABEL)) {
-            await env.github.ensureLabels(pr.number, [REJECTED_LABEL]);
+          if (!pr.labels.includes(label)) {
+            await env.github.ensureLabels(pr.number, [label]);
           }
           if (pr.state === "open") await env.github.closePullRequest(pr.number);
         }

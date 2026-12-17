@@ -138,7 +138,7 @@ export async function startupRepair(
   }
 }
 
-function dataDirOf(repoRoot: string, env: Env): string {
+export function dataDirOf(repoRoot: string, env: Env): string {
   const base = join(repoRoot, ".nightshift");
   return env.DEBT_CREW_FAKES === "1" ? join(base, "demo") : base;
 }

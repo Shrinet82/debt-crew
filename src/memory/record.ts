@@ -23,6 +23,7 @@ export function ruleRecord(ledger: Ledger, ruleKey: string): RuleRecord {
     .prepare(
       `SELECT o.verdict, o.reason_code, o.human_decision FROM outcomes o
        WHERE o.rule_key = ? AND (o.run_id LIKE 'night-%' OR o.run_id LIKE 'test-%')
+         AND o.item_id NOT IN (SELECT id FROM items WHERE bench_of IS NOT NULL)
          AND o.attempt = (SELECT MAX(attempt) FROM outcomes WHERE item_id = o.item_id)
        ORDER BY o.created_utc DESC, o.rowid DESC`,
     )

@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --coverage",
+    "bench:reserve": "node dist/cli/bench-reserve.js",
+    "bench": "node dist/cli/bench.js",
     "memory:import": "node dist/cli/memory-import.js"
   },
   "dependencies": {

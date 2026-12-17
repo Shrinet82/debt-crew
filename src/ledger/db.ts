@@ -95,7 +95,10 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   db.pragma("busy_timeout = 5000");
   db.pragma("journal_mode = WAL");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
-  if (!tableColumns(db, "items").includes("severity")) db.exec("ALTER TABLE items ADD COLUMN severity TEXT");
+  const itemColumns = tableColumns(db, "items");
+  for (const name of ["severity", "bench_of", "bench_label", "bench_arm"]) {
+    if (!itemColumns.includes(name)) db.exec(`ALTER TABLE items ADD COLUMN ${name} TEXT`);
+  }
   migrateOutcomes(db);
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
@@ -118,13 +121,17 @@ export interface NewItem {
   issueKeys?: string[];
   baseSha?: string | null;
   severity?: string | null;
+  benchOf?: string | null;
+  benchLabel?: string | null;
+  benchArm?: string | null;
 }
 
 export function insertItem(ledger: Ledger, item: NewItem): void {
   ledger.db
     .prepare(
-      `INSERT OR IGNORE INTO items (id, run_id, rule_key, file, issue_keys, base_sha, severity)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO items
+         (id, run_id, rule_key, file, issue_keys, base_sha, severity, bench_of, bench_label, bench_arm)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       item.id,
@@ -134,6 +141,9 @@ export function insertItem(ledger: Ledger, item: NewItem): void {
       JSON.stringify(item.issueKeys ?? []),
       item.baseSha ?? null,
       item.severity ?? null,
+      item.benchOf ?? null,
+      item.benchLabel ?? null,
+      item.benchArm ?? null,
     );
 }
 
@@ -341,12 +351,13 @@ function toMemoryOutcome(r: Record<string, unknown>): MemoryOutcome {
   };
 }
 
-/** Outcomes with a stored diff, from night and test runs, oldest first. */
+/** Outcomes with a stored diff, from night and test runs, oldest first; benchmark copies are left out. */
 export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
   const rows = ledger.db
     .prepare(
       `SELECT * FROM outcomes
        WHERE diff IS NOT NULL AND (run_id LIKE 'night-%' OR run_id LIKE 'test-%')
+         AND item_id NOT IN (SELECT id FROM items WHERE bench_of IS NOT NULL)
        ORDER BY rowid`,
     )
     .all() as Record<string, unknown>[];
@@ -443,6 +454,9 @@ export interface ItemRow {
   status: ItemStatus;
   baseSha: string | null;
   severity: string | null;
+  benchOf: string | null;
+  benchLabel: string | null;
+  benchArm: string | null;
 }
 
 interface RawItem {
@@ -454,6 +468,9 @@ interface RawItem {
   status: ItemStatus;
   base_sha: string | null;
   severity: string | null;
+  bench_of?: string | null;
+  bench_label?: string | null;
+  bench_arm?: string | null;
 }
 
 function toItemRow(raw: RawItem): ItemRow {
@@ -466,6 +483,9 @@ function toItemRow(raw: RawItem): ItemRow {
     status: raw.status,
     baseSha: raw.base_sha,
     severity: raw.severity ?? null,
+    benchOf: raw.bench_of ?? null,
+    benchLabel: raw.bench_label ?? null,
+    benchArm: raw.bench_arm ?? null,
   };
 }
 
@@ -495,11 +515,50 @@ export function nextItem(ledger: Ledger, pausedRules: Iterable<string> = []): It
   const rows = ledger.db
     .prepare(
       `SELECT * FROM items WHERE status IN ('claimed', 'queued')
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)
        ORDER BY (status = 'claimed') DESC, rowid`,
     )
     .all() as RawItem[];
   const raw = rows.find((r) => r.status === "claimed" || !paused.has(r.rule_key));
   return raw ? toItemRow(raw) : undefined;
+}
+
+export function listBenchmarkItems(ledger: Ledger): string[] {
+  const rows = ledger.db.prepare("SELECT item_id FROM benchmark_items ORDER BY rowid").all() as {
+    item_id: string;
+  }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function insertBenchmarkItems(ledger: Ledger, ids: string[]): void {
+  const insert = ledger.db.prepare("INSERT OR IGNORE INTO benchmark_items (item_id, reserved_utc) VALUES (?, ?)");
+  ledger.db.transaction(() => {
+    for (const id of ids) insert.run(id, ledger.now());
+  })();
+}
+
+/** Queued items of a rule that have no outcome and are not benchmark copies. */
+export function listUnattemptedQueued(ledger: Ledger, ruleKey: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT id FROM items
+       WHERE status = 'queued' AND rule_key = ? AND bench_of IS NULL
+         AND id NOT IN (SELECT item_id FROM outcomes)
+       ORDER BY rowid`,
+    )
+    .all(ruleKey) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+/** True once the run has ended with exit code 0; a crashed or failed run may be re-run. */
+export function runHasExited(ledger: Ledger, runId: string): boolean {
+  return (
+    ledger.db
+      .prepare(
+        "SELECT 1 AS one FROM events WHERE run_id = ? AND type = 'process_exited' AND detail = '{\"code\":0}' LIMIT 1",
+      )
+      .get(runId) !== undefined
+  );
 }
 
 export function resetAttemptSteps(ledger: Ledger, itemId: string, attempt: number): void {
@@ -523,7 +582,7 @@ export function closedInRun(ledger: Ledger, runId: string): string[] {
 }
 
 export function countQueued(ledger: Ledger): number {
-  const row = ledger.db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'queued'").get() as {
+  const row = ledger.db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'queued' AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)").get() as {
     n: number;
   };
   return row.n;

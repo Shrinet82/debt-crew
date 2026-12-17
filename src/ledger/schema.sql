@@ -14,7 +14,15 @@ CREATE TABLE IF NOT EXISTS items (
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK (status IN ('queued', 'claimed', 'kept', 'rejected', 'window_end')),
   base_sha TEXT,
-  severity TEXT
+  severity TEXT,
+  bench_of TEXT,
+  bench_label TEXT,
+  bench_arm TEXT
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_items (
+  item_id TEXT PRIMARY KEY,
+  reserved_utc TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS steps (

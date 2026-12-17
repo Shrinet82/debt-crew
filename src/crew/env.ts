@@ -35,6 +35,7 @@ export interface CrewEnv {
 
 export const RETRY_WAIT_MS = 2 * 60 * 1000;
 export const REJECTED_LABEL = "debt-crew-rejected";
+export const BENCH_LABEL = "debt-crew-bench";
 
 export const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolvePromise) => setTimeout(resolvePromise, ms));

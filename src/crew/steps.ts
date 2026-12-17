@@ -39,6 +39,7 @@ import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
 import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
 import {
+  BENCH_LABEL,
   branchName,
   defaultSleep,
   RETRY_WAIT_MS,
@@ -203,7 +204,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
     const stored = await runMemoryStep(ctx, {
       memoryIndex: env.memoryIndex,
-      withMemory: env.withMemory !== false,
+      withMemory: env.withMemory !== false && row.benchArm !== "without",
       ruleKey: row.ruleKey,
       file: row.file,
       issueMessages: issues.map((i) => i.message),
@@ -369,7 +370,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       });
       number = opened.number;
     }
-    await env.github.ensureLabels(number, ["debt-crew"]);
+    await env.github.ensureLabels(number, [row.benchOf === null ? "debt-crew" : BENCH_LABEL]);
     return { result: { ok: true, number } };
   }
 

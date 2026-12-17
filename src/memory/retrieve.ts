@@ -22,6 +22,7 @@ export interface MemoryQuery {
   issueMessages: string[];
   file: string;
   context: string;
+  excludeItemIds?: string[];
 }
 
 export interface RetrievedExample {
@@ -84,7 +85,8 @@ export function trustOf(row: MemoryOutcome): Trust {
 
 export function retrieveExamples(memory: MemoryIndex, query: MemoryQuery): RetrievedExample[] {
   const admitted = new Set<string>();
-  for (const [id, row] of memory.rows) if (row.itemId !== query.itemId) admitted.add(id);
+  const excluded = new Set([query.itemId, ...(query.excludeItemIds ?? [])]);
+  for (const [id, row] of memory.rows) if (!excluded.has(row.itemId)) admitted.add(id);
   if (admitted.size === 0) return [];
   const text = splitIdentifiers([query.ruleKey, ...query.issueMessages, query.file, query.context].join("\n"));
   const scored = memory.index.scoreWithStatistics(text, admitted, admitted.size);
