@@ -8,10 +8,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export interface Ledger {
   readonly db: Database.Database;
   readonly now: () => string;
+  readonly onEvent?: (e: LedgerEvent) => void;
 }
 
 export interface OpenLedgerOptions {
   now?: () => string;
+  onEvent?: (e: LedgerEvent) => void;
 }
 
 export interface StepKey {
@@ -63,7 +65,7 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
-  return { db, now: options.now ?? defaultNow };
+  return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
 export function closeLedger(ledger: Ledger): void {
@@ -235,8 +237,32 @@ export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {
   }));
 }
 
+interface RawEvent {
+  id: number;
+  ts_utc: string;
+  run_id: string | null;
+  type: string;
+  item_id: string | null;
+  attempt: number | null;
+  step: string | null;
+  detail: string | null;
+}
+
+function toEvent(r: RawEvent): LedgerEvent {
+  return {
+    id: r.id,
+    tsUtc: r.ts_utc,
+    runId: r.run_id,
+    type: r.type,
+    itemId: r.item_id,
+    attempt: r.attempt,
+    step: r.step,
+    detail: r.detail === null ? null : (JSON.parse(r.detail) as Json),
+  };
+}
+
 export function recordEvent(ledger: Ledger, event: NewEvent): void {
-  ledger.db
+  const info = ledger.db
     .prepare(
       `INSERT INTO events (ts_utc, run_id, type, item_id, attempt, step, detail)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -250,31 +276,17 @@ export function recordEvent(ledger: Ledger, event: NewEvent): void {
       event.step ?? null,
       event.detail === undefined || event.detail === null ? null : JSON.stringify(event.detail),
     );
+  if (ledger.onEvent) {
+    const raw = ledger.db.prepare("SELECT * FROM events WHERE id = ?").get(info.lastInsertRowid) as RawEvent;
+    ledger.onEvent(toEvent(raw));
+  }
 }
 
 export function listEvents(ledger: Ledger, runId: string): LedgerEvent[] {
   const rows = ledger.db
     .prepare("SELECT * FROM events WHERE run_id = ? ORDER BY id")
-    .all(runId) as {
-    id: number;
-    ts_utc: string;
-    run_id: string | null;
-    type: string;
-    item_id: string | null;
-    attempt: number | null;
-    step: string | null;
-    detail: string | null;
-  }[];
-  return rows.map((r) => ({
-    id: r.id,
-    tsUtc: r.ts_utc,
-    runId: r.run_id,
-    type: r.type,
-    itemId: r.item_id,
-    attempt: r.attempt,
-    step: r.step,
-    detail: r.detail === null ? null : (JSON.parse(r.detail) as Json),
-  }));
+    .all(runId) as RawEvent[];
+  return rows.map(toEvent);
 }
 
 export type ItemStatus = "queued" | "claimed" | "kept" | "rejected" | "window_end";

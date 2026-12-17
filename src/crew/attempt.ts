@@ -6,7 +6,8 @@ import {
   toolStep,
   ToolRegistry,
 } from "@future-agi/omega-core";
-import { getItemRunId, getStep, recordOutcome, type Json, type Ledger } from "../ledger/db.js";
+import { getItemRunId, getStep, recordEvent, recordOutcome, type Json, type Ledger } from "../ledger/db.js";
+import { describeStepResult } from "../log-line.js";
 import { runStep, type StepOutput } from "./step.js";
 
 export const ATTEMPT_STEPS = [
@@ -79,6 +80,14 @@ export async function executeAttemptStep(
     if (step === "verdict") {
       recordVerdictOutcome(ledger, target, output.result);
     }
+    recordEvent(ledger, {
+      runId,
+      type: "step_done",
+      itemId: target.itemId,
+      attempt: target.attempt,
+      step,
+      detail: describeStepResult(step, output.status ?? "done", output.result),
+    });
     return output;
   });
 }

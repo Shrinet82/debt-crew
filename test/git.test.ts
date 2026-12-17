@@ -120,7 +120,7 @@ describe("git client", () => {
   });
 
   it("builds network invocations with the token only in the environment", () => {
-    const token = "ghp_secret123";
+    const token = "fake-token-" + "abc123";
     const net = buildInvocation(["fetch", "origin"], token, {});
     expect(net.args.slice(0, 4)).toEqual([
       "-c",
@@ -142,7 +142,7 @@ describe("git client", () => {
   });
 
   it("redacts the token from network errors", async () => {
-    const token = "ghp_secret123";
+    const token = "fake-token-" + "abc123";
     sh(repo, "remote", "set-url", "origin", join(root, `missing-${token}.git`));
     const err = await lsRemoteBranch(repo, "debt-crew/x", { token }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);

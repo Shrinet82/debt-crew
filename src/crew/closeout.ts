@@ -1,5 +1,5 @@
 import { lsRemoteBranch, worktreeRemove } from "../clients/git.js";
-import { getItem, listOutcomes, setItemStatus, type Ledger } from "../ledger/db.js";
+import { getItem, listOutcomes, recordEvent, setItemStatus, type Ledger } from "../ledger/db.js";
 import { KEEP } from "../reasons.js";
 import { branchName, REJECTED_LABEL, targetDir, worktreePath, type CrewEnv } from "./env.js";
 import { runStep } from "./step.js";
@@ -33,6 +33,7 @@ export async function closeout(ledger: Ledger, env: CrewEnv, itemId: string): Pr
       await worktreeRemove(target, worktreePath(env, itemId));
       const status = kept ? "kept" : "rejected";
       setItemStatus(ledger, itemId, status);
+      recordEvent(ledger, { runId: item.runId, type: "closeout", itemId, detail: status });
       return { result: { status } };
     },
   );

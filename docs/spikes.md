@@ -117,3 +117,9 @@ The `proc.ts` fallback is not needed.
 
 Not run yet. This document's pull request is the first one the crew repo's
 gate sees.
+
+## Live end-to-end runs (Dec 17)
+
+- `test-b2`: item d1f20f0a0f (S2871, freedesktop.js) went from scout to KEEP in 2.5 min. Fork PR #2, gate OK, 0 new issues.
+- `test-b3`: item a8143be0b3 (S2871, css-shared.js) KEEP. Fork PR #3.
+- `test-b3b` (pull the plug): item 4bf6795793 (S6861, java.js). `kill -9` at 07:45:26 UTC while `sonar_checked` was running. On restart with the same run id, the ledger logged `resumed` ("step 7 of 8") and 6 `skipped_done`. Then only `sonar_checked`, `verdict` and `closeout` ran. Result: KEEP, still one PR (#4), no step done twice. `interrupted_count` stayed 0 because test runs don't count toward the night circuit breaker; that is the intended behaviour.

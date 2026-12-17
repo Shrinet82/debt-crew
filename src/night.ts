@@ -25,6 +25,7 @@ import {
   type Ledger,
   type RunKind,
 } from "./ledger/db.js";
+import { formatRedactedLine } from "./log-line.js";
 import { planItems } from "./scouts/debt.js";
 
 export interface NightOptions {
@@ -116,7 +117,10 @@ export async function runNight(options: NightOptions): Promise<number> {
   const kind = runKindOf(runId);
   const dataDir = dataDirOf(options.repoRoot, options.env);
   mkdirSync(dataDir, { recursive: true });
-  const ledger = openLedger(join(dataDir, "ledger.sqlite"));
+  const secrets: string[] = [];
+  const ledger = openLedger(join(dataDir, "ledger.sqlite"), {
+    onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
+  });
 
   const exit = (code: number): number => {
     recordEvent(ledger, { runId, type: "process_exited", detail: { code } });
@@ -133,6 +137,7 @@ export async function runNight(options: NightOptions): Promise<number> {
     return exit(EXIT_CONFIG);
   }
 
+  secrets.push(config.env.githubToken, config.env.sonarToken);
   createRun(ledger, runId, kind);
   recordEvent(ledger, { runId, type: "process_started", detail: { pid: process.pid } });
   try {
