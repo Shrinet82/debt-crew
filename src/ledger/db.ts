@@ -65,6 +65,8 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const columns = db.prepare("PRAGMA table_info(items)").all() as { name: string }[];
+  if (!columns.some((c) => c.name === "severity")) db.exec("ALTER TABLE items ADD COLUMN severity TEXT");
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
@@ -85,13 +87,14 @@ export interface NewItem {
   file: string;
   issueKeys?: string[];
   baseSha?: string | null;
+  severity?: string | null;
 }
 
 export function insertItem(ledger: Ledger, item: NewItem): void {
   ledger.db
     .prepare(
-      `INSERT OR IGNORE INTO items (id, run_id, rule_key, file, issue_keys, base_sha)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO items (id, run_id, rule_key, file, issue_keys, base_sha, severity)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       item.id,
@@ -100,6 +103,7 @@ export function insertItem(ledger: Ledger, item: NewItem): void {
       item.file,
       JSON.stringify(item.issueKeys ?? []),
       item.baseSha ?? null,
+      item.severity ?? null,
     );
 }
 
@@ -299,6 +303,7 @@ export interface ItemRow {
   issueKeys: string[];
   status: ItemStatus;
   baseSha: string | null;
+  severity: string | null;
 }
 
 interface RawItem {
@@ -309,6 +314,7 @@ interface RawItem {
   issue_keys: string;
   status: ItemStatus;
   base_sha: string | null;
+  severity: string | null;
 }
 
 function toItemRow(raw: RawItem): ItemRow {
@@ -320,6 +326,7 @@ function toItemRow(raw: RawItem): ItemRow {
     issueKeys: JSON.parse(raw.issue_keys) as string[],
     status: raw.status,
     baseSha: raw.base_sha,
+    severity: raw.severity ?? null,
   };
 }
 
@@ -359,6 +366,22 @@ export function closedItemIds(ledger: Ledger, runId: string): string[] {
     .prepare("SELECT id FROM items WHERE run_id = ? AND status IN ('kept', 'rejected') ORDER BY rowid")
     .all(runId) as { id: string }[];
   return rows.map((r) => r.id);
+}
+
+export function closedInRun(ledger: Ledger, runId: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      "SELECT DISTINCT item_id FROM events WHERE run_id = ? AND type = 'closeout' AND item_id IS NOT NULL ORDER BY id",
+    )
+    .all(runId) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function countQueued(ledger: Ledger): number {
+  const row = ledger.db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'queued'").get() as {
+    n: number;
+  };
+  return row.n;
 }
 
 export function incrementRunsUsed(ledger: Ledger, runId: string): number {

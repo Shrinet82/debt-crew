@@ -26,6 +26,7 @@ export type AttemptStepName = (typeof ATTEMPT_STEPS)[number];
 export interface AttemptTarget {
   itemId: string;
   attempt: number;
+  runId?: string | null;
 }
 
 export interface StepContext extends AttemptTarget {
@@ -65,7 +66,7 @@ export async function executeAttemptStep(
   step: AttemptStepName,
   target: AttemptTarget,
 ): Promise<Json> {
-  const runId = getItemRunId(ledger, target.itemId);
+  const runId = target.runId ?? getItemRunId(ledger, target.itemId);
   const ctx: StepContext = {
     ...target,
     ledger,

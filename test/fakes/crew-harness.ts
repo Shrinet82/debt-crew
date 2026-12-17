@@ -183,8 +183,10 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
     env,
     remoteBranchSha,
     async run(extra = ["--max-items", "1"]) {
+      const later = new Date((crew.nowMs as () => number)() + 6 * 3_600_000 + 330 * 60_000);
+      const until = `${String(later.getUTCHours()).padStart(2, "0")}:${String(later.getUTCMinutes()).padStart(2, "0")}`;
       return runNight({
-        argv: ["--config", configPath, "--run-id", "test-1", ...extra],
+        argv: ["--config", configPath, "--run-id", "test-1", ...(extra.includes("--until") ? [] : ["--until", until]), ...extra],
         env,
         repoRoot,
         clients: { github, sonar },

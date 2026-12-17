@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS items (
   issue_keys TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK (status IN ('queued', 'claimed', 'kept', 'rejected', 'window_end')),
-  base_sha TEXT
+  base_sha TEXT,
+  severity TEXT
 );
 
 CREATE TABLE IF NOT EXISTS steps (

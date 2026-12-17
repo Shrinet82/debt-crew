@@ -9,13 +9,15 @@ import { createSonarClient } from "./clients/sonar.js";
 import { ConfigError, EXIT_CONFIG, loadConfig, type Config, type Env } from "./config.js";
 import { ATTEMPT_STEPS, runAttempt, type AttemptStepName } from "./crew/attempt.js";
 import { closeout } from "./crew/closeout.js";
-import type { CrewEnv, GithubApi, SonarApi } from "./crew/env.js";
+import { defaultSleep, type CrewEnv, type GithubApi, type SonarApi } from "./crew/env.js";
 import { prepare } from "./crew/prepare.js";
 import { parseTirionPids } from "./crew/pure.js";
 import { createRealDeps } from "./crew/steps.js";
+import { canStartAttempt, runDateOf, windowFor, type RunWindow } from "./crew/window.js";
 import {
-  closedItemIds,
+  closedInRun,
   closeLedger,
+  countQueued,
   createRun,
   insertItem,
   interruptRunning,
@@ -47,8 +49,8 @@ export function runKindOf(runId: string): RunKind {
   return "night";
 }
 
-export function defaultRunId(date = new Date()): string {
-  return `night-${date.toISOString().slice(0, 10).replaceAll("-", "")}`;
+export function defaultRunId(now = new Date()): string {
+  return `night-${runDateOf(now)}`;
 }
 
 export function stepNumber(step: string): number | null {
@@ -104,6 +106,43 @@ function dataDirOf(repoRoot: string, env: Env): string {
   return env.DEBT_CREW_FAKES === "1" ? join(base, "demo") : base;
 }
 
+const SCOUT_REFILL_BELOW = 5;
+const EMPTY_QUEUE_POLL_MS = 15 * 60_000;
+
+async function scoutAndQueue(
+  ledger: Ledger,
+  crew: CrewEnv,
+  runId: string,
+  baseSha: string,
+): Promise<number> {
+  const { config } = crew;
+  const issues = await crew.sonar.searchIssues({
+    projectKey: config.sonar.targetProjectKey,
+    types: config.filters.types,
+    severities: config.filters.severities,
+  });
+  const planned = planItems(issues, {
+    types: config.filters.types,
+    severities: config.filters.severities,
+    excludeGlobs: config.filters.excludeGlobs,
+    maxIssuesPerItem: config.limits.maxIssuesPerItem,
+    knownItemIds: listItemIds(ledger),
+    pausedRules: [],
+  });
+  for (const item of planned) {
+    insertItem(ledger, {
+      id: item.id,
+      runId,
+      ruleKey: item.rule,
+      file: item.file,
+      issueKeys: item.issues.map((i) => i.key),
+      baseSha,
+      severity: item.severity,
+    });
+  }
+  return planned.length;
+}
+
 export async function runNight(options: NightOptions): Promise<number> {
   const out = options.out ?? ((t: string) => process.stdout.write(t));
   const { values } = parseArgs({
@@ -112,9 +151,13 @@ export async function runNight(options: NightOptions): Promise<number> {
       config: { type: "string" },
       "run-id": { type: "string" },
       "max-items": { type: "string" },
+      until: { type: "string" },
     },
   });
-  const runId = values["run-id"] ?? defaultRunId();
+  const nowMs = options.crew?.nowMs ?? Date.now;
+  const now = (): Date => new Date(nowMs());
+  const sleep = options.crew?.sleep ?? defaultSleep;
+  const runId = values["run-id"] ?? defaultRunId(now());
   const kind = runKindOf(runId);
   const dataDir = dataDirOf(options.repoRoot, options.env);
   mkdirSync(dataDir, { recursive: true });
@@ -130,12 +173,31 @@ export async function runNight(options: NightOptions): Promise<number> {
   };
 
   let config: Config;
+  let window: RunWindow;
   try {
     config = loadConfig(resolve(values.config ?? "debt-crew.config.json"), options.env);
+    window = windowFor(kind, now(), {
+      start: config.window.start,
+      drainBy: config.window.drainBy,
+      timeoutSeconds: config.tirion.timeoutSeconds,
+      sonarTimeoutMinutes: config.sonar.timeoutMinutes,
+      until: values.until,
+    });
   } catch (e) {
-    if (!(e instanceof ConfigError)) throw e;
-    out(`${e.message}\n`);
-    return exit(EXIT_CONFIG);
+    if (e instanceof ConfigError) {
+      out(`${e.message}\n`);
+      return exit(EXIT_CONFIG);
+    }
+    if (e instanceof Error && /^(--until|invalid time)/.test(e.message)) {
+      out(`${e.message}\n`);
+      return exit(EXIT_CONFIG);
+    }
+    throw e;
+  }
+
+  if (kind === "night" && window.start !== null && now() < window.start) {
+    closeLedger(ledger);
+    return 0;
   }
 
   secrets.push(config.env.githubToken, config.env.sonarToken);
@@ -167,39 +229,39 @@ export async function runNight(options: NightOptions): Promise<number> {
     );
     const baseSha = await prepare(ledger, crew, runId);
 
-    const issues = await crew.sonar.searchIssues({
-      projectKey: config.sonar.targetProjectKey,
-      types: config.filters.types,
-      severities: config.filters.severities,
-    });
-    const planned = planItems(issues, {
-      types: config.filters.types,
-      severities: config.filters.severities,
-      excludeGlobs: config.filters.excludeGlobs,
-      maxIssuesPerItem: config.limits.maxIssuesPerItem,
-      knownItemIds: listItemIds(ledger),
-      pausedRules: [],
-    });
-    for (const item of planned) {
-      insertItem(ledger, {
-        id: item.id,
-        runId,
-        ruleKey: item.rule,
-        file: item.file,
-        issueKeys: item.issues.map((i) => i.key),
-        baseSha,
-      });
-    }
-
     const deps = createRealDeps(crew);
-    const closed = new Set(closedItemIds(ledger, runId));
-    while (closed.size < maxItems) {
+    const closed = new Set(closedInRun(ledger, runId));
+    const startedLate = window.drainBy !== null && now() >= window.drainBy;
+    let firstPass = true;
+    for (;;) {
+      const afterDrain = window.drainBy !== null && now() >= window.drainBy;
+      if (afterDrain && !(firstPass && startedLate)) break;
+      const canStart = canStartAttempt(window, now());
+      if (canStart && countQueued(ledger) < SCOUT_REFILL_BELOW) {
+        await scoutAndQueue(ledger, crew, runId, baseSha);
+      }
+      firstPass = false;
+      if (closed.size >= maxItems) return exit(0);
+
       const item = nextItem(ledger);
-      if (!item) break;
-      await runAttempt(ledger, deps, { itemId: item.id, attempt: 1 });
-      await closeout(ledger, crew, item.id);
-      closed.add(item.id);
+      if (item && (item.status === "claimed" || canStart)) {
+        await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId });
+        await closeout(ledger, crew, item.id, runId);
+        closed.add(item.id);
+        if (startedLate) break;
+        continue;
+      }
+      if (item) {
+        // A queued item that may no longer start: only the window end is left.
+        break;
+      }
+      if (kind === "demo" || window.attemptCutoff === null) return exit(0);
+      if (!canStart) break;
+      recordEvent(ledger, { runId, type: "queue_empty" });
+      const wait = Math.min(EMPTY_QUEUE_POLL_MS, window.attemptCutoff.getTime() - nowMs());
+      await sleep(Math.max(wait, 1));
     }
+    recordEvent(ledger, { runId, type: "window_end" });
     return exit(0);
   } catch (e) {
     out(`${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);

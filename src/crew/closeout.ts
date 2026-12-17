@@ -6,12 +6,18 @@ import { runStep } from "./step.js";
 
 export const CLOSEOUT_ATTEMPT = 0;
 
-export async function closeout(ledger: Ledger, env: CrewEnv, itemId: string): Promise<void> {
+export async function closeout(
+  ledger: Ledger,
+  env: CrewEnv,
+  itemId: string,
+  currentRunId?: string,
+): Promise<void> {
   const item = getItem(ledger, itemId);
   if (!item) throw new Error(`unknown item ${itemId}`);
+  const runId = currentRunId ?? item.runId;
   await runStep(
     ledger,
-    { itemId, attempt: CLOSEOUT_ATTEMPT, step: "closeout", runId: item.runId },
+    { itemId, attempt: CLOSEOUT_ATTEMPT, step: "closeout", runId },
     async () => {
       const outcomes = listOutcomes(ledger, itemId);
       const last = outcomes[outcomes.length - 1];
@@ -33,7 +39,7 @@ export async function closeout(ledger: Ledger, env: CrewEnv, itemId: string): Pr
       await worktreeRemove(target, worktreePath(env, itemId));
       const status = kept ? "kept" : "rejected";
       setItemStatus(ledger, itemId, status);
-      recordEvent(ledger, { runId: item.runId, type: "closeout", itemId, detail: status });
+      recordEvent(ledger, { runId, type: "closeout", itemId, detail: status });
       return { result: { status } };
     },
   );
