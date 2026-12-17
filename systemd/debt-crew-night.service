@@ -1,0 +1,13 @@
+[Unit]
+Description=Debt Crew night run
+
+[Service]
+Type=simple
+WorkingDirectory=%h/debt-crew
+EnvironmentFile=%h/debt-crew/.env
+Environment=PATH=/usr/bin:/bin:%h/.local/bin
+ExecStart=/usr/bin/flock -n -E 75 -o %h/debt-crew/.nightshift/crew.lock /usr/bin/node dist/night.js --config %h/.debt-crew-work/debt-crew.config.json
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=75 78
+KillMode=control-group

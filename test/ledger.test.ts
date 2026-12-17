@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   closeLedger,
   createRun,
+  getItem,
   finishStep,
   getItemRunId,
   getStep,
@@ -15,8 +16,8 @@ import {
   listSteps,
   openLedger,
   recordEvent,
-  recordOutcome,
   startStep,
+  writeOutcome,
   type Ledger,
 } from "../src/ledger/db.js";
 
@@ -113,9 +114,9 @@ describe("ledger", () => {
     expect(interruptRunning(ledger, "night")).toEqual([]);
   });
 
-  it("recordOutcome is idempotent", () => {
-    recordOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok" });
-    recordOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "rejected" });
+  it("writeOutcome is idempotent", () => {
+    writeOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok" });
+    writeOutcome(ledger, { itemId: "i1", attempt: 1, verdict: "rejected" });
     expect(listOutcomes(ledger, "i1")).toEqual([
       { itemId: "i1", attempt: 1, verdict: "kept", reasonCode: "ok", humanDecision: null },
     ]);
@@ -129,5 +130,23 @@ describe("ledger", () => {
     expect(events.map((e) => e.type)).toEqual(["a", "b"]);
     expect(events[0]!.detail).toEqual({ n: 1 });
     expect(events[1]).toMatchObject({ itemId: "i1", attempt: 2, step: "s", detail: null });
+  });
+});
+
+describe("severity column", () => {
+  it("is added to a ledger created without it", async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const Database = (await import("better-sqlite3")).default;
+    const dir = mkdtempSync(join(tmpdir(), "dc-sev-"));
+    const old = new Database(join(dir, "l.sqlite"));
+    old.exec("CREATE TABLE items (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, rule_key TEXT NOT NULL, file TEXT NOT NULL, issue_keys TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'queued', base_sha TEXT)");
+    old.close();
+    const ledger = openLedger(join(dir, "l.sqlite"));
+    createRun(ledger, "r1", "test");
+    insertItem(ledger, { id: "i1", runId: "r1", ruleKey: "k", file: "f", severity: "MAJOR" });
+    expect(getItem(ledger, "i1")?.severity).toBe("MAJOR");
+    closeLedger(ledger);
   });
 });

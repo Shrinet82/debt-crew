@@ -60,11 +60,47 @@ export interface NewEvent {
 
 const defaultNow = (): string => new Date().toISOString();
 
+const OUTCOME_DETAIL_COLUMNS: readonly (readonly [string, string])[] = [
+  ["run_id", "TEXT"],
+  ["rule_key", "TEXT"],
+  ["file", "TEXT"],
+  ["lines_changed", "INTEGER"],
+  ["diff", "TEXT"],
+  ["context", "TEXT"],
+  ["issue_messages", "TEXT"],
+  ["pr_number", "INTEGER"],
+  ["created_utc", "TEXT"],
+  ["decided_utc", "TEXT"],
+  ["detail_error", "TEXT"],
+];
+
+function tableColumns(db: Database.Database, table: string): string[] {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+}
+
+function migrateOutcomes(db: Database.Database): void {
+  const migrate = db.transaction(() => {
+    if ((db.pragma("user_version", { simple: true }) as number) >= 1) return;
+    const have = new Set(tableColumns(db, "outcomes"));
+    for (const [name, type] of OUTCOME_DETAIL_COLUMNS) {
+      if (!have.has(name)) db.exec(`ALTER TABLE outcomes ADD COLUMN ${name} ${type}`);
+    }
+    db.pragma("user_version = 1");
+  });
+  migrate.immediate();
+}
+
 export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledger {
   const db = new Database(path);
-  db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
+  db.pragma("journal_mode = WAL");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const itemColumns = tableColumns(db, "items");
+  for (const name of ["severity", "bench_of", "bench_label", "bench_arm"]) {
+    if (!itemColumns.includes(name)) db.exec(`ALTER TABLE items ADD COLUMN ${name} TEXT`);
+  }
+  if (!itemColumns.includes("plan_rank")) db.exec("ALTER TABLE items ADD COLUMN plan_rank INTEGER");
+  migrateOutcomes(db);
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
@@ -85,13 +121,18 @@ export interface NewItem {
   file: string;
   issueKeys?: string[];
   baseSha?: string | null;
+  severity?: string | null;
+  benchOf?: string | null;
+  benchLabel?: string | null;
+  benchArm?: string | null;
 }
 
 export function insertItem(ledger: Ledger, item: NewItem): void {
   ledger.db
     .prepare(
-      `INSERT OR IGNORE INTO items (id, run_id, rule_key, file, issue_keys, base_sha)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO items
+         (id, run_id, rule_key, file, issue_keys, base_sha, severity, bench_of, bench_label, bench_arm)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       item.id,
@@ -100,6 +141,10 @@ export function insertItem(ledger: Ledger, item: NewItem): void {
       item.file,
       JSON.stringify(item.issueKeys ?? []),
       item.baseSha ?? null,
+      item.severity ?? null,
+      item.benchOf ?? null,
+      item.benchLabel ?? null,
+      item.benchArm ?? null,
     );
 }
 
@@ -141,9 +186,10 @@ export function getStep(ledger: Ledger, key: StepKey): StepRow | undefined {
   return raw ? toStepRow(raw) : undefined;
 }
 
+/** The attempt steps of one attempt; the `memory` sub-step row of `fixed` is not listed. */
 export function listSteps(ledger: Ledger, itemId: string, attempt: number): StepRow[] {
   const rows = ledger.db
-    .prepare("SELECT * FROM steps WHERE item_id = ? AND attempt = ? ORDER BY rowid")
+    .prepare("SELECT * FROM steps WHERE item_id = ? AND attempt = ? AND step <> 'memory' ORDER BY rowid")
     .all(itemId, attempt) as RawStep[];
   return rows.map(toStepRow);
 }
@@ -202,20 +248,129 @@ export function interruptRunning(ledger: Ledger, runKind: RunKind): StepRow[] {
   return mark();
 }
 
-export function recordOutcome(ledger: Ledger, outcome: Outcome): void {
+export interface OutcomeDetail {
+  runId: string | null;
+  ruleKey: string | null;
+  file: string | null;
+  linesChanged: number | null;
+  diff: string | null;
+  context: string | null;
+  issueMessages: string | null;
+  prNumber: number | null;
+  detailError: string | null;
+}
+
+export const EMPTY_OUTCOME_DETAIL: OutcomeDetail = {
+  runId: null,
+  ruleKey: null,
+  file: null,
+  linesChanged: null,
+  diff: null,
+  context: null,
+  issueMessages: null,
+  prNumber: null,
+  detailError: null,
+};
+
+/**
+ * The single write path for outcomes. Verdict, reason and creation time are fixed by the first
+ * write; a later write only fills detail columns that are still null.
+ */
+export function writeOutcome(
+  ledger: Ledger,
+  outcome: Outcome,
+  detail: Partial<OutcomeDetail> = {},
+): void {
+  const d = { ...EMPTY_OUTCOME_DETAIL, ...detail };
   ledger.db
     .prepare(
-      `INSERT INTO outcomes (item_id, attempt, verdict, reason_code, human_decision)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (item_id, attempt) DO NOTHING`,
+      `INSERT INTO outcomes (item_id, attempt, verdict, reason_code, human_decision,
+         run_id, rule_key, file, lines_changed, diff, context, issue_messages, pr_number,
+         created_utc, detail_error)
+       VALUES (@itemId, @attempt, @verdict, @reasonCode, @humanDecision,
+         @runId, @ruleKey, @file, @linesChanged, @diff, @context, @issueMessages, @prNumber,
+         @createdUtc, @detailError)
+       ON CONFLICT (item_id, attempt) DO UPDATE SET
+         run_id = COALESCE(outcomes.run_id, excluded.run_id),
+         rule_key = COALESCE(outcomes.rule_key, excluded.rule_key),
+         file = COALESCE(outcomes.file, excluded.file),
+         lines_changed = COALESCE(outcomes.lines_changed, excluded.lines_changed),
+         diff = COALESCE(outcomes.diff, excluded.diff),
+         context = COALESCE(outcomes.context, excluded.context),
+         issue_messages = COALESCE(outcomes.issue_messages, excluded.issue_messages),
+         pr_number = COALESCE(outcomes.pr_number, excluded.pr_number),
+         detail_error = COALESCE(outcomes.detail_error, excluded.detail_error)`,
     )
-    .run(
-      outcome.itemId,
-      outcome.attempt,
-      outcome.verdict,
-      outcome.reasonCode ?? null,
-      outcome.humanDecision ?? null,
-    );
+    .run({
+      itemId: outcome.itemId,
+      attempt: outcome.attempt,
+      verdict: outcome.verdict,
+      reasonCode: outcome.reasonCode ?? null,
+      humanDecision: outcome.humanDecision ?? null,
+      ...d,
+      createdUtc: ledger.now(),
+    });
+}
+
+export interface MemoryOutcome {
+  itemId: string;
+  attempt: number;
+  verdict: string;
+  reasonCode: string | null;
+  humanDecision: string | null;
+  runId: string | null;
+  ruleKey: string | null;
+  file: string | null;
+  linesChanged: number | null;
+  diff: string;
+  context: string | null;
+  issueMessages: string | null;
+  prNumber: number | null;
+  createdUtc: string | null;
+  decidedUtc: string | null;
+  detailError: string | null;
+}
+
+function toMemoryOutcome(r: Record<string, unknown>): MemoryOutcome {
+  return {
+    itemId: r.item_id as string,
+    attempt: r.attempt as number,
+    verdict: r.verdict as string,
+    reasonCode: r.reason_code as string | null,
+    humanDecision: r.human_decision as string | null,
+    runId: r.run_id as string | null,
+    ruleKey: r.rule_key as string | null,
+    file: r.file as string | null,
+    linesChanged: r.lines_changed as number | null,
+    diff: r.diff as string,
+    context: r.context as string | null,
+    issueMessages: r.issue_messages as string | null,
+    prNumber: r.pr_number as number | null,
+    createdUtc: r.created_utc as string | null,
+    decidedUtc: r.decided_utc as string | null,
+    detailError: r.detail_error as string | null,
+  };
+}
+
+/** Outcomes with a stored diff, from night and test runs, oldest first; benchmark copies are left out. */
+export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT * FROM outcomes
+       WHERE diff IS NOT NULL AND (run_id LIKE 'night-%' OR run_id LIKE 'test-%')
+         AND item_id NOT IN (SELECT id FROM items WHERE bench_of IS NOT NULL)
+       ORDER BY rowid`,
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map(toMemoryOutcome);
+}
+
+/** One outcome with a stored diff, or undefined. */
+export function getMemoryOutcome(ledger: Ledger, itemId: string, attempt: number): MemoryOutcome | undefined {
+  const row = ledger.db
+    .prepare("SELECT * FROM outcomes WHERE item_id = ? AND attempt = ? AND diff IS NOT NULL")
+    .get(itemId, attempt) as Record<string, unknown> | undefined;
+  return row ? toMemoryOutcome(row) : undefined;
 }
 
 export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {
@@ -299,6 +454,11 @@ export interface ItemRow {
   issueKeys: string[];
   status: ItemStatus;
   baseSha: string | null;
+  severity: string | null;
+  benchOf: string | null;
+  benchLabel: string | null;
+  benchArm: string | null;
+  planRank: number | null;
 }
 
 interface RawItem {
@@ -309,6 +469,11 @@ interface RawItem {
   issue_keys: string;
   status: ItemStatus;
   base_sha: string | null;
+  severity: string | null;
+  bench_of?: string | null;
+  bench_label?: string | null;
+  bench_arm?: string | null;
+  plan_rank?: number | null;
 }
 
 function toItemRow(raw: RawItem): ItemRow {
@@ -320,6 +485,11 @@ function toItemRow(raw: RawItem): ItemRow {
     issueKeys: JSON.parse(raw.issue_keys) as string[],
     status: raw.status,
     baseSha: raw.base_sha,
+    severity: raw.severity ?? null,
+    benchOf: raw.bench_of ?? null,
+    benchLabel: raw.bench_label ?? null,
+    benchArm: raw.bench_arm ?? null,
+    planRank: raw.plan_rank ?? null,
   };
 }
 
@@ -344,14 +514,90 @@ export function claimItem(ledger: Ledger, id: string): boolean {
   return res.changes > 0;
 }
 
-export function nextItem(ledger: Ledger): ItemRow | undefined {
-  const raw = ledger.db
+export function nextItem(ledger: Ledger, pausedRules: Iterable<string> = []): ItemRow | undefined {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
     .prepare(
       `SELECT * FROM items WHERE status IN ('claimed', 'queued')
-       ORDER BY (status = 'claimed') DESC, rowid LIMIT 1`,
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)
+       ORDER BY (status = 'claimed') DESC, (plan_rank IS NULL), plan_rank, rowid`,
     )
-    .get() as RawItem | undefined;
+    .all() as RawItem[];
+  const raw = rows.find((r) => r.status === "claimed" || !paused.has(r.rule_key));
   return raw ? toItemRow(raw) : undefined;
+}
+
+/** The next queued items for the dispatcher: not paused, not benchmark-reserved, by rowid. */
+export function listPlanCandidates(ledger: Ledger, pausedRules: Iterable<string>, limit: number): ItemRow[] {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
+    .prepare(
+      `SELECT * FROM items WHERE status = 'queued'
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)
+       ORDER BY rowid`,
+    )
+    .all() as RawItem[];
+  return rows.filter((r) => !paused.has(r.rule_key)).slice(0, limit).map(toItemRow);
+}
+
+/** True when a queued, unpaused, non-benchmark item already has a plan rank. */
+export function hasRankedQueued(ledger: Ledger, pausedRules: Iterable<string>): boolean {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
+    .prepare(
+      `SELECT rule_key FROM items WHERE status = 'queued' AND plan_rank IS NOT NULL
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)`,
+    )
+    .all() as { rule_key: string }[];
+  return rows.some((r) => !paused.has(r.rule_key));
+}
+
+/** Sets plan_rank 1..n for the ids in the given order. Call inside the caller's transaction. */
+export function setPlanRanks(ledger: Ledger, orderedIds: readonly string[]): void {
+  const update = ledger.db.prepare("UPDATE items SET plan_rank = ? WHERE id = ?");
+  orderedIds.forEach((id, i) => update.run(i + 1, id));
+}
+
+export function listBenchmarkItems(ledger: Ledger): string[] {
+  const rows = ledger.db.prepare("SELECT item_id FROM benchmark_items ORDER BY rowid").all() as {
+    item_id: string;
+  }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function insertBenchmarkItems(ledger: Ledger, ids: string[]): void {
+  const insert = ledger.db.prepare("INSERT OR IGNORE INTO benchmark_items (item_id, reserved_utc) VALUES (?, ?)");
+  ledger.db.transaction(() => {
+    for (const id of ids) insert.run(id, ledger.now());
+  })();
+}
+
+/** Queued items of a rule that have no outcome and are not benchmark copies. */
+export function listUnattemptedQueued(ledger: Ledger, ruleKey: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT id FROM items
+       WHERE status = 'queued' AND rule_key = ? AND bench_of IS NULL
+         AND id NOT IN (SELECT item_id FROM outcomes)
+       ORDER BY rowid`,
+    )
+    .all(ruleKey) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+/** True once the run has ended with exit code 0; a crashed or failed run may be re-run. */
+export function runHasExited(ledger: Ledger, runId: string): boolean {
+  return (
+    ledger.db
+      .prepare(
+        "SELECT 1 AS one FROM events WHERE run_id = ? AND type = 'process_exited' AND detail = '{\"code\":0}' LIMIT 1",
+      )
+      .get(runId) !== undefined
+  );
+}
+
+export function resetAttemptSteps(ledger: Ledger, itemId: string, attempt: number): void {
+  ledger.db.prepare("DELETE FROM steps WHERE item_id = ? AND attempt = ?").run(itemId, attempt);
 }
 
 export function closedItemIds(ledger: Ledger, runId: string): string[] {
@@ -359,6 +605,90 @@ export function closedItemIds(ledger: Ledger, runId: string): string[] {
     .prepare("SELECT id FROM items WHERE run_id = ? AND status IN ('kept', 'rejected') ORDER BY rowid")
     .all(runId) as { id: string }[];
   return rows.map((r) => r.id);
+}
+
+export function closedInRun(ledger: Ledger, runId: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      "SELECT DISTINCT item_id FROM events WHERE run_id = ? AND type = 'closeout' AND item_id IS NOT NULL ORDER BY id",
+    )
+    .all(runId) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function countQueued(ledger: Ledger): number {
+  const row = ledger.db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'queued' AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)").get() as {
+    n: number;
+  };
+  return row.n;
+}
+
+export interface FixerState {
+  runsUsed: number;
+  stoppedReason: string | null;
+}
+
+export function getFixerState(ledger: Ledger, runId: string): FixerState {
+  const row = ledger.db
+    .prepare("SELECT runs_used, stopped_reason FROM fixer_state WHERE run_id = ?")
+    .get(runId) as { runs_used: number; stopped_reason: string | null } | undefined;
+  return { runsUsed: row?.runs_used ?? 0, stoppedReason: row?.stopped_reason ?? null };
+}
+
+export function fixerAvailable(ledger: Ledger, runId: string, runsPerNight: number): boolean {
+  const state = getFixerState(ledger, runId);
+  return state.stoppedReason === null && state.runsUsed < runsPerNight;
+}
+
+export function stopFixer(ledger: Ledger, runId: string, reason: string): void {
+  ledger.db
+    .prepare(
+      `INSERT INTO fixer_state (run_id, runs_used, stopped_reason) VALUES (?, 0, ?)
+       ON CONFLICT (run_id) DO UPDATE SET stopped_reason = excluded.stopped_reason`,
+    )
+    .run(runId, reason);
+}
+
+/**
+ * Spends one Tirion launch and marks the step as started in a single transaction.
+ * Returns false, changing nothing, when the budget is spent or the fixer is stopped.
+ */
+export function reserveFixerRun(
+  ledger: Ledger,
+  runId: string,
+  key: StepKey,
+  runsPerNight: number,
+): boolean {
+  const reserve = ledger.db.transaction((): boolean => {
+    if (!fixerAvailable(ledger, runId, runsPerNight)) return false;
+    incrementRunsUsed(ledger, runId);
+    startStep(ledger, key);
+    return true;
+  });
+  return reserve();
+}
+
+export function runningStepOf(ledger: Ledger, itemId: string): string | null {
+  const row = ledger.db
+    .prepare("SELECT step FROM steps WHERE item_id = ? AND status = 'running' ORDER BY rowid DESC LIMIT 1")
+    .get(itemId) as { step: string } | undefined;
+  return row?.step ?? null;
+}
+
+/** Time of the last event when the latest process_started has no later process_exited. */
+export function unexitedStartLastEvent(ledger: Ledger): string | null {
+  const started = ledger.db
+    .prepare("SELECT id FROM events WHERE type = 'process_started' ORDER BY id DESC LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!started) return null;
+  const exited = ledger.db
+    .prepare("SELECT 1 AS one FROM events WHERE type = 'process_exited' AND id > ? LIMIT 1")
+    .get(started.id);
+  if (exited) return null;
+  const last = ledger.db.prepare("SELECT ts_utc FROM events ORDER BY id DESC LIMIT 1").get() as {
+    ts_utc: string;
+  };
+  return last.ts_utc;
 }
 
 export function incrementRunsUsed(ledger: Ledger, runId: string): number {

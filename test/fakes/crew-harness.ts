@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { ModelProvider } from "@future-agi/omega-core";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,6 +40,7 @@ export interface HarnessOptions {
   neverAnalysed?: boolean;
   divergeRemote?: boolean;
   tirionBin?: string;
+  runsPerNight?: number;
 }
 
 export interface Harness {
@@ -101,7 +103,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         bin: options.tirionBin ?? FAKE_TIRION,
         profile: "p",
         model: "m",
-        runsPerNight: 15,
+        runsPerNight: options.runsPerNight ?? 15,
         timeoutSeconds: 60,
       },
     }),
@@ -160,6 +162,13 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
   let clock = Date.now();
   const crew: Partial<CrewEnv> = {
     cloneUrl: remote,
+    agentModel: {
+      id: "fake",
+      supports: ["text"],
+      async generate() {
+        throw new Error("no model in tests");
+      },
+    } as unknown as ModelProvider,
     sleep: async (ms) => {
       clock += ms;
     },
@@ -183,8 +192,10 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
     env,
     remoteBranchSha,
     async run(extra = ["--max-items", "1"]) {
+      const later = new Date((crew.nowMs as () => number)() + 6 * 3_600_000 + 330 * 60_000);
+      const until = `${String(later.getUTCHours()).padStart(2, "0")}:${String(later.getUTCMinutes()).padStart(2, "0")}`;
       return runNight({
-        argv: ["--config", configPath, "--run-id", "test-1", ...extra],
+        argv: ["--config", configPath, "--run-id", "test-1", ...(extra.includes("--until") ? [] : ["--until", until]), ...extra],
         env,
         repoRoot,
         clients: { github, sonar },

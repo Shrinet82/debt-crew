@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { buildFixerPrompt } from "../agents/fixer-prompt.js";
+import { buildFixerPrompt, type SimilarExample } from "../agents/fixer-prompt.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
   cleanKeepNodeModules,
@@ -22,15 +22,24 @@ import { classifyTirion, type TirionAction } from "../classify-tirion.js";
 import {
   claimItem,
   getItem,
+  getFixerState,
+  getMemoryOutcome,
   getStep,
-  incrementRunsUsed,
   recordEvent,
+  reserveFixerRun,
+  setItemStatus,
+  stopFixer,
   type Json,
 } from "../ledger/db.js";
+import { checkPausedRules } from "../memory/pause.js";
+import { ruleRecord } from "../memory/record.js";
+import { parseOutcomeId, type RetrievedExample } from "../memory/retrieve.js";
+import { runMemoryStep } from "../memory/stored.js";
 import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
 import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
 import {
+  BENCH_LABEL,
   branchName,
   defaultSleep,
   RETRY_WAIT_MS,
@@ -46,6 +55,9 @@ import {
   buildPrBody,
   countTargetIssues,
   cut,
+  deadlineOf,
+  FAST_FAILURES_TO_STOP,
+  isFastFailure,
   numberedExcerpt,
   outOfScopeFiles,
 } from "./pure.js";
@@ -67,6 +79,9 @@ interface StoredIssue {
   message: string;
 }
 
+const FIXER_STOPPED_TEXT =
+  "The fixer failed twice in a row within a minute; it may have hit a usage limit or lost its sign-in.";
+
 const fail = (reasonCode: string): StepOutput => ({ result: { ok: false, reasonCode } });
 
 function storedIssues(ctx: StepContext): StoredIssue[] {
@@ -82,6 +97,23 @@ function storedIssues(ctx: StepContext): StoredIssue[] {
       message: asString(r.message) ?? "",
     };
   });
+}
+
+function similarFrom(ctx: StepContext, raw: RetrievedExample[]): SimilarExample[] {
+  const out: SimilarExample[] = [];
+  for (const entry of raw) {
+    const key = parseOutcomeId(String(entry.id));
+    const row = key ? getMemoryOutcome(ctx.ledger, key.itemId, key.attempt) : undefined;
+    if (!row) continue;
+    out.push({
+      rule: row.ruleKey ?? "unknown",
+      file: row.file ?? "unknown",
+      trust: entry.trust,
+      reasonCode: row.reasonCode,
+      diff: row.diff,
+    });
+  }
+  return out;
 }
 
 function toSonarIssue(i: StoredIssue): SonarIssue {
@@ -133,6 +165,23 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     await cleanKeepNodeModules(worktree);
   }
 
+  let fastFailures = 0;
+  function trackLaunch(ctx: StepContext, run: TirionRun): void {
+    fastFailures = isFastFailure(run.elapsedMs, run.result?.usage) ? fastFailures + 1 : 0;
+    if (fastFailures < FAST_FAILURES_TO_STOP) return;
+    const runId = ctx.runId ?? ctx.itemId;
+    if (getFixerState(ctx.ledger, runId).stoppedReason !== null) return;
+    stopFixer(ctx.ledger, runId, "circuit_breaker");
+    recordEvent(ctx.ledger, {
+      runId: ctx.runId,
+      type: "needs_you",
+      itemId: ctx.itemId,
+      attempt: ctx.attempt,
+      step: "fixed",
+      detail: FIXER_STOPPED_TEXT,
+    });
+  }
+
   async function fixed(ctx: StepContext): Promise<StepOutput> {
     const row = itemOf(ctx);
     const worktree = worktreePath(env, ctx.itemId);
@@ -140,25 +189,43 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (existing) {
       return { result: { ok: true, sha: existing, summary: "" } };
     }
+    const cutoff = env.window?.attemptCutoff ?? null;
+    if (cutoff !== null && now() >= cutoff.getTime()) return fail("WINDOW_END");
+    const fixerRunId = ctx.runId ?? ctx.itemId;
+    const stepKey = { itemId: ctx.itemId, attempt: ctx.attempt, step: "fixed" };
+    const reserve = (): boolean =>
+      reserveFixerRun(ctx.ledger, fixerRunId, stepKey, cfg.tirion.runsPerNight);
+    if (!reserve()) return fail("BUDGET_SPENT");
     const base = startSha(ctx);
     await cleanWorktree(worktree, base);
 
     const issues = storedIssues(ctx);
     const filePath = join(worktree, row.file);
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
+    const stored = await runMemoryStep(ctx, {
+      memoryIndex: env.memoryIndex,
+      withMemory: env.withMemory !== false && row.benchArm !== "without",
+      ruleKey: row.ruleKey,
+      file: row.file,
+      issueMessages: issues.map((i) => i.message),
+      context: cut(content, 3000),
+    });
+    const similar = similarFrom(ctx, stored.examples);
     const prompt = buildFixerPrompt({
+      similar,
+      withMemory: stored.withMemory,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),
       ruleName: row.ruleKey,
       limits: cfg.limits,
+      ruleRecord: ruleRecord(ctx.ledger, row.ruleKey),
     });
     const promptFile = resolve(env.dataDir, "prompts", `${ctx.itemId}-${ctx.attempt}.md`);
     const resultFile = resolve(env.dataDir, "results", `${ctx.itemId}-${ctx.attempt}.json`);
     mkdirSync(dirname(promptFile), { recursive: true });
     mkdirSync(dirname(resultFile), { recursive: true });
     writeFileSync(promptFile, prompt);
-    incrementRunsUsed(ctx.ledger, ctx.runId ?? ctx.itemId);
 
     const runOnce = async (): Promise<{ run: TirionRun; action: TirionAction }> => {
       const run = await tirion({
@@ -168,6 +235,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         promptFile,
         env: processEnv,
       });
+      trackLaunch(ctx, run);
       recordEvent(ctx.ledger, {
         runId: ctx.runId,
         type: "model_usage",
@@ -192,6 +260,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (action.kind === "retry_once") {
       await sleep(retryWaitMs);
       await cleanWorktree(worktree, base);
+      if (!reserve()) return fail("BUDGET_SPENT");
       ({ run, action } = await runOnce());
       if (action.kind === "retry_once") action = { kind: "end", reasonCode: "TIRION_FAILED" };
     }
@@ -301,7 +370,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       });
       number = opened.number;
     }
-    await env.github.ensureLabels(number, ["debt-crew"]);
+    await env.github.ensureLabels(number, [row.benchOf === null ? "debt-crew" : BENCH_LABEL]);
     return { result: { ok: true, number } };
   }
 
@@ -313,7 +382,11 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (number === null || sha === null) return fail("INFRA_FAIL");
     const projectKey = cfg.sonar.targetProjectKey;
     const started = getStep(ctx.ledger, { ...ctx, step: "sonar_checked" })?.firstStartedUtc;
-    const deadline = (started ? Date.parse(started) : now()) + cfg.sonar.timeoutMinutes * 60_000;
+    const deadline = deadlineOf(
+      started ? Date.parse(started) : now(),
+      cfg.sonar.timeoutMinutes,
+      env.window?.drainBy ?? null,
+    );
 
     let analysed = false;
     for (;;) {
@@ -322,7 +395,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         analysed = true;
         break;
       }
-      if (now() >= deadline) break;
+      if (now() >= deadline.at) break;
       await sleep(cfg.sonar.pollSeconds * 1000);
     }
     if (!analysed) {
@@ -330,6 +403,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         result: {
           ok: true,
           timedOut: true,
+          windowEnd: deadline.windowEnd,
           newSonarIssues: null,
           gateStatus: null,
           targetIssuesPresent: null,
@@ -360,6 +434,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     }
     const local = asRecord(ctx.prior("local_checks"));
     const sonar = asRecord(ctx.prior("sonar_checked"));
+    if (sonar.windowEnd === true) return { result: { verdict: "REJECT", reason_code: "WINDOW_END" } };
     const gate = asString(sonar.gateStatus);
     const checks: Checks = {
       buildExit: asNumber(local.buildExit),
@@ -381,6 +456,11 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
   return {
     async claimed(ctx) {
       const row = itemOf(ctx);
+      const paused = checkPausedRules(ctx.ledger, ctx.runId ?? row.runId, new Date(now()));
+      if (paused.some((p) => p.ruleKey === row.ruleKey)) {
+        setItemStatus(ctx.ledger, row.id, "queued");
+        return fail("RULE_PAUSED");
+      }
       claimItem(ctx.ledger, row.id);
       recordEvent(ctx.ledger, {
         runId: ctx.runId,

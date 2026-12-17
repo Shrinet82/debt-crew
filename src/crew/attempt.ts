@@ -6,7 +6,7 @@ import {
   toolStep,
   ToolRegistry,
 } from "@future-agi/omega-core";
-import { getItemRunId, getStep, recordEvent, recordOutcome, type Json, type Ledger } from "../ledger/db.js";
+import { getItemRunId, getStep, recordEvent, writeOutcome, type Json, type Ledger, type OutcomeDetail } from "../ledger/db.js";
 import { describeStepResult } from "../log-line.js";
 import { runStep, type StepOutput } from "./step.js";
 
@@ -26,6 +26,7 @@ export type AttemptStepName = (typeof ATTEMPT_STEPS)[number];
 export interface AttemptTarget {
   itemId: string;
   attempt: number;
+  runId?: string | null;
 }
 
 export interface StepContext extends AttemptTarget {
@@ -55,8 +56,13 @@ export function isNotOk(result: Json | null | undefined): boolean {
 }
 
 export function shouldSkipOnEntry(step: AttemptStepName, ctx: StepContext): boolean {
+  if (step !== "claimed" && isNotOk(ctx.prior("claimed"))) return true;
   if (!GATED_STEPS.includes(step)) return false;
   return isNotOk(ctx.prior("fixed")) || isNotOk(ctx.prior("local_checks"));
+}
+
+export interface AttemptOptions {
+  readDetail?: (ctx: StepContext) => Promise<OutcomeDetail>;
 }
 
 export async function executeAttemptStep(
@@ -64,8 +70,9 @@ export async function executeAttemptStep(
   deps: AttemptDeps,
   step: AttemptStepName,
   target: AttemptTarget,
+  options: AttemptOptions = {},
 ): Promise<Json> {
-  const runId = getItemRunId(ledger, target.itemId);
+  const runId = target.runId ?? getItemRunId(ledger, target.itemId);
   const ctx: StepContext = {
     ...target,
     ledger,
@@ -78,7 +85,8 @@ export async function executeAttemptStep(
     }
     const output = await deps[step](ctx);
     if (step === "verdict") {
-      recordVerdictOutcome(ledger, target, output.result);
+      const detail = options.readDetail ? await options.readDetail(ctx) : undefined;
+      recordVerdictOutcome(ledger, target, output.result, detail);
     }
     recordEvent(ledger, {
       runId,
@@ -92,16 +100,31 @@ export async function executeAttemptStep(
   });
 }
 
-function recordVerdictOutcome(ledger: Ledger, target: AttemptTarget, result: Json): void {
+function recordVerdictOutcome(
+  ledger: Ledger,
+  target: AttemptTarget,
+  result: Json,
+  detail?: OutcomeDetail,
+): void {
   const body = typeof result === "object" && result !== null && !Array.isArray(result) ? result : {};
-  recordOutcome(ledger, {
-    ...target,
-    verdict: typeof body.verdict === "string" ? body.verdict : "rejected",
-    reasonCode: typeof body.reason_code === "string" ? body.reason_code : null,
-  });
+  writeOutcome(
+    ledger,
+    {
+      itemId: target.itemId,
+      attempt: target.attempt,
+      verdict: typeof body.verdict === "string" ? body.verdict : "rejected",
+      reasonCode: typeof body.reason_code === "string" ? body.reason_code : null,
+    },
+    detail,
+  );
 }
 
-export function buildAttemptWorkflow(ledger: Ledger, deps: AttemptDeps, target: AttemptTarget) {
+export function buildAttemptWorkflow(
+  ledger: Ledger,
+  deps: AttemptDeps,
+  target: AttemptTarget,
+  options: AttemptOptions = {},
+) {
   const tools = ATTEMPT_STEPS.map((step) =>
     defineTool({
       name: `attempt_${step}`,
@@ -109,7 +132,7 @@ export function buildAttemptWorkflow(ledger: Ledger, deps: AttemptDeps, target: 
       inputSchema: { type: "object", properties: {} },
       mutating: true,
       async execute() {
-        return { result: await executeAttemptStep(ledger, deps, step, target) };
+        return { result: await executeAttemptStep(ledger, deps, step, target, options) };
       },
     }),
   );
@@ -129,8 +152,9 @@ export async function runAttempt(
   ledger: Ledger,
   deps: AttemptDeps,
   target: AttemptTarget,
+  options: AttemptOptions = {},
 ): Promise<AttemptRunResult> {
-  const { workflow, tools } = buildAttemptWorkflow(ledger, deps, target);
+  const { workflow, tools } = buildAttemptWorkflow(ledger, deps, target, options);
   const registry = new ToolRegistry();
   for (const tool of tools) registry.register(tool);
   const runtime = new OmegaRuntime({ tools: registry });

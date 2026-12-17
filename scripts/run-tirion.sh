@@ -7,7 +7,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 name="$1"; shift
 dir="$repo/docs/tirion-sessions"
 PATH=/usr/bin:$PATH "$HOME/.local/bin/tirion" --cd "$repo" \
-  --build-provider-profile claude-plan --build-base-model claude-sonnet-5-5 \
+  --build-provider-profile claude-plan --build-base-model "${TIRION_MODEL:-claude-sonnet-5-5}" \
   --reasoning-effort medium \
   --access workspace --prompt-permission-mode auto-approve-ask \
   --timeout 1800 --max-model-requests 60 \

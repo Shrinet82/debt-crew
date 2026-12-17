@@ -13,7 +13,17 @@ CREATE TABLE IF NOT EXISTS items (
   issue_keys TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK (status IN ('queued', 'claimed', 'kept', 'rejected', 'window_end')),
-  base_sha TEXT
+  base_sha TEXT,
+  severity TEXT,
+  bench_of TEXT,
+  bench_label TEXT,
+  bench_arm TEXT,
+  plan_rank INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_items (
+  item_id TEXT PRIMARY KEY,
+  reserved_utc TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS steps (
@@ -35,6 +45,17 @@ CREATE TABLE IF NOT EXISTS outcomes (
   verdict TEXT NOT NULL,
   reason_code TEXT,
   human_decision TEXT,
+  run_id TEXT,
+  rule_key TEXT,
+  file TEXT,
+  lines_changed INTEGER,
+  diff TEXT,
+  context TEXT,
+  issue_messages TEXT,
+  pr_number INTEGER,
+  created_utc TEXT,
+  decided_utc TEXT,
+  detail_error TEXT,
   PRIMARY KEY (item_id, attempt)
 );
 

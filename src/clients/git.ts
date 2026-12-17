@@ -130,6 +130,14 @@ export async function diffStat(dir: string, fromSha: string): Promise<{ files: s
   return parseNumstat(await git(dir, ["diff", "--numstat", "--no-renames", fromSha, "HEAD"]));
 }
 
+export async function diffText(dir: string, fromSha: string, toSha: string): Promise<string> {
+  return git(dir, ["diff", "--no-renames", fromSha, toSha]);
+}
+
+export async function showFileAt(dir: string, sha: string, file: string): Promise<string> {
+  return git(dir, ["show", `${sha}:${file}`]);
+}
+
 export async function lsRemoteBranch(dir: string, branch: string, opts: NetworkOptions = {}): Promise<string | null> {
   const out = await git(dir, ["ls-remote", "origin", `refs/heads/${branch}`], opts.token ?? "");
   const sha = out.trim().split(/\s+/)[0];

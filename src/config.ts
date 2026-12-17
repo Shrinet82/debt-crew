@@ -64,8 +64,19 @@ export const configSchema = z.object({
       excludeGlobs: [],
     }),
   models: z
-    .object({ agent: str.default("bedrock:amazon.nova-lite-v1:0") })
-    .default({ agent: "bedrock:amazon.nova-lite-v1:0" }),
+    .object({
+      agent: str.default("bedrock:amazon.nova-lite-v1:0"),
+      prices: z
+        .object({
+          inputPerMillion: z.number().nonnegative().default(0.06),
+          outputPerMillion: z.number().nonnegative().default(0.24),
+        })
+        .default({ inputPerMillion: 0.06, outputPerMillion: 0.24 }),
+    })
+    .default({
+      agent: "bedrock:amazon.nova-lite-v1:0",
+      prices: { inputPerMillion: 0.06, outputPerMillion: 0.24 },
+    }),
   checks: z
     .object({ useDocker: z.boolean().default(false) })
     .default({ useDocker: false }),

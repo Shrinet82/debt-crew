@@ -139,7 +139,8 @@ describe("attempt workflow", () => {
     expect(isNotOk({ ok: false })).toBe(true);
     const ctx = { ...target, ledger, runId: null, prior: () => ({ ok: false }) };
     expect(shouldSkipOnEntry("claimed", ctx)).toBe(false);
-    expect(shouldSkipOnEntry("verdict", ctx)).toBe(false);
+    expect(shouldSkipOnEntry("fixed", ctx)).toBe(true);
+    expect(shouldSkipOnEntry("verdict", ctx)).toBe(true);
     expect(shouldSkipOnEntry("pushed", ctx)).toBe(true);
   });
 });

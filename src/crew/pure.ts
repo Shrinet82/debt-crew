@@ -109,3 +109,45 @@ export function parseTirionPids(psOutput: string, workDir: string): number[] {
   }
   return pids;
 }
+
+export const FAST_FAILURE_MS = 60_000;
+export const FAST_FAILURE_TOKENS = 1_000;
+export const FAST_FAILURES_TO_STOP = 2;
+
+function numberField(record: Record<string, Json>, ...names: string[]): number | null {
+  for (const name of names) {
+    const value = record[name];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return null;
+}
+
+export function totalTokens(usage: unknown): number | null {
+  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return null;
+  const record = usage as Record<string, Json>;
+  const total = numberField(record, "total_tokens", "totalTokens");
+  if (total !== null) return total;
+  const input = numberField(record, "input_tokens", "inputTokens", "prompt_tokens");
+  const output = numberField(record, "output_tokens", "outputTokens", "completion_tokens");
+  return input === null && output === null ? null : (input ?? 0) + (output ?? 0);
+}
+
+export function isFastFailure(elapsedMs: number, usage: unknown): boolean {
+  if (elapsedMs >= FAST_FAILURE_MS) return false;
+  const tokens = totalTokens(usage);
+  return tokens === null || tokens < FAST_FAILURE_TOKENS;
+}
+
+export function firstLine(text: string): string {
+  const line = text.split("\n")[0]?.trim() ?? "";
+  return line === "" ? "unknown" : line;
+}
+
+export function deadlineOf(startedMs: number, timeoutMinutes: number, drainBy: Date | null): {
+  at: number;
+  windowEnd: boolean;
+} {
+  const own = startedMs + timeoutMinutes * 60_000;
+  if (drainBy !== null && drainBy.getTime() < own) return { at: drainBy.getTime(), windowEnd: true };
+  return { at: own, windowEnd: false };
+}

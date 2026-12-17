@@ -22,7 +22,9 @@ export const REASONS = {
   SONAR_TIMEOUT: { retryable: false, countsTowardPause: false, sentence: "SonarQube did not report results in time." },
   GITHUB_UNAVAILABLE: { retryable: false, countsTowardPause: false, sentence: "GitHub was unavailable." },
   INFRA_FAIL: { retryable: false, countsTowardPause: false, sentence: "An infrastructure error stopped the attempt." },
+  BUDGET_SPENT: { retryable: false, countsTowardPause: false, sentence: "The night's fixer budget was used up." },
   WINDOW_END: { retryable: false, countsTowardPause: false, sentence: "The overnight window ended." },
+  RULE_PAUSED: { retryable: false, countsTowardPause: false, sentence: "The rule was paused after repeated failures." },
   CRASH_LOOP: { retryable: false, countsTowardPause: false, sentence: "The crew stopped after repeated crashes." },
   CONFIG_ERROR: { retryable: false, countsTowardPause: false, sentence: "The configuration is invalid." },
 } as const satisfies Record<string, ReasonInfo>;

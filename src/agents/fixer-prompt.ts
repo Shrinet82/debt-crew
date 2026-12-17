@@ -1,6 +1,35 @@
+import type { RuleRecord } from "../memory/record.js";
 import type { SonarIssue } from "../clients/sonar.js";
+import { REASONS } from "../reasons.js";
 
 export const MAX_SECTION_CHARS = 3000;
+
+export const SIMILAR_DIFF_CHARS = 1700;
+export const SIMILAR_FAILED_DIFF_CHARS = 1200;
+
+export interface SimilarExample {
+  rule: string;
+  file: string;
+  trust: "merged" | "kept" | "failed" | "closed";
+  reasonCode: string | null;
+  diff: string;
+}
+
+export function similarLabel(ex: Pick<SimilarExample, "trust" | "reasonCode">): string {
+  switch (ex.trust) {
+    case "merged":
+      return "Merged by a person.";
+    case "kept":
+      return "Kept: passed tests and SonarQube, not yet reviewed by a person.";
+    case "closed":
+      return "Closed by a person without merging.";
+    default: {
+      const known = ex.reasonCode !== null && ex.reasonCode in REASONS;
+      const sentence = known ? REASONS[ex.reasonCode as keyof typeof REASONS].sentence : "The reason was not recorded.";
+      return `Failed: ${sentence.endsWith(".") ? sentence.slice(0, -1) : sentence}.`;
+    }
+  }
+}
 
 export interface FixerPromptInput {
   item: { rule: string; file: string };
@@ -8,9 +37,17 @@ export interface FixerPromptInput {
   fileExcerpt: string;
   ruleName: string;
   limits: { maxFiles: number; maxLines: number };
-  ruleRecord?: { merged: number; rejected: number };
+  ruleRecord?: RuleRecord;
+  withMemory?: boolean;
+  similar?: SimilarExample[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
   retry?: { failure: string; previousDiff: string };
+}
+
+export function describeRuleRecord(r: RuleRecord): string {
+  if (r.kept + r.rejected + r.merged + r.closed === 0) return "No earlier attempts on this rule.";
+  const why = r.lastReasons.length > 0 ? ` (${r.lastReasons.join(", ")})` : "";
+  return `This rule so far: ${r.kept} kept, ${r.rejected} rejected${why}, ${r.merged} merged by a person, ${r.closed} closed by a person.`;
 }
 
 export function truncate(text: string, max = MAX_SECTION_CHARS): string {
@@ -33,13 +70,29 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     "- Do not commit.",
     "- If a safe fix is not possible, change nothing and say why.",
   );
-  if (input.ruleRecord) {
+  if (input.ruleRecord && input.withMemory !== false) {
     out.push(
       "",
       "## Track record for this rule",
       "",
-      `${input.ruleRecord.merged} merged, ${input.ruleRecord.rejected} rejected.`,
+      describeRuleRecord(input.ruleRecord),
     );
+  }
+  if (input.similar && input.similar.length > 0 && input.withMemory !== false) {
+    out.push("", "## Similar past fixes");
+    for (const ex of input.similar) {
+      const max = ex.trust === "failed" || ex.trust === "closed" ? SIMILAR_FAILED_DIFF_CHARS : SIMILAR_DIFF_CHARS;
+      out.push(
+        "",
+        `### ${ex.rule} in \`${ex.file}\``,
+        "",
+        similarLabel(ex),
+        "",
+        "```diff",
+        ex.diff.length <= max ? ex.diff : ex.diff.slice(0, max),
+        "```",
+      );
+    }
   }
   if (input.examples && input.examples.length > 0) {
     out.push("", "## Past examples");

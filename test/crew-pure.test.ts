@@ -137,7 +137,7 @@ describe("night helpers", () => {
     expect(runKindOf("test-1")).toBe("test");
     expect(runKindOf("demo-1")).toBe("demo");
     expect(runKindOf("night-1")).toBe("night");
-    expect(defaultRunId(new Date("2026-12-17T10:00:00Z"))).toBe("night-20261217");
+    expect(defaultRunId(new Date("2026-12-17T10:00:00Z"))).toBe("night-2026-12-17");
     expect(stepNumber("fixed")).toBe(3);
     expect(stepNumber("closeout")).toBeNull();
   });

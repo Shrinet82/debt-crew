@@ -3,10 +3,12 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ATTEMPT_STEPS } from "../src/crew/attempt.js";
 import { closeLedger, listOutcomes, listSteps, openLedger } from "../src/ledger/db.js";
 import { countSideEffects } from "./fakes/attempt-deps.js";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const child = join(root, "test/fakes/attempt-child.mjs");

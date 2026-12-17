@@ -1,4 +1,6 @@
+import type { MemoryIndex } from "../memory/retrieve.js";
 import { join } from "node:path";
+import type { ModelProvider } from "@future-agi/omega-core";
 import type { runTirion } from "../agents/tirion-runner.js";
 import type { GithubClient } from "../clients/github.js";
 import type { SonarClient } from "../clients/sonar.js";
@@ -27,10 +29,15 @@ export interface CrewEnv {
   nowMs?: () => number;
   retryWaitMs?: number;
   processEnv?: Record<string, string | undefined>;
+  memoryIndex?: MemoryIndex;
+  withMemory?: boolean;
+  agentModel?: ModelProvider;
+  window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }
 
 export const RETRY_WAIT_MS = 2 * 60 * 1000;
 export const REJECTED_LABEL = "debt-crew-rejected";
+export const BENCH_LABEL = "debt-crew-bench";
 
 export const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
