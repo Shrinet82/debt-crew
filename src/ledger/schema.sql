@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS items (
   severity TEXT,
   bench_of TEXT,
   bench_label TEXT,
-  bench_arm TEXT
+  bench_arm TEXT,
+  plan_rank INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS benchmark_items (

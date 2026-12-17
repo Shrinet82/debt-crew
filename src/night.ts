@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { PS_BIN } from "./system-bins.js";
+import { planQueue } from "./agents/dispatcher.js";
+import { createAgentModel } from "./models.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +19,7 @@ import { createRealDeps } from "./crew/steps.js";
 import { canStartAttempt, runDateOf, windowFor, type RunWindow } from "./crew/window.js";
 import {
   closedInRun,
+  hasRankedQueued,
   closeLedger,
   countQueued,
   createRun,
@@ -181,6 +184,36 @@ async function scoutAndQueue(
   return planned.length;
 }
 
+async function planIfNeeded(
+  ledger: Ledger,
+  crew: CrewEnv,
+  runId: string,
+  paused: string[],
+  env: Env,
+): Promise<void> {
+  if (hasRankedQueued(ledger, paused)) return;
+  try {
+    crew.agentModel ??= createAgentModel(crew.config, env);
+    await planQueue(
+      ledger,
+      {
+        provider: crew.agentModel,
+        modelId: crew.config.models.agent,
+        prices: crew.config.models.prices,
+        runId,
+        targetDir: targetDir(crew),
+      },
+      paused,
+    );
+  } catch (e) {
+    recordEvent(ledger, {
+      runId,
+      type: "dispatcher_fallback",
+      detail: { kind: e instanceof Error ? e.name : "error" },
+    });
+  }
+}
+
 export async function runNight(options: NightOptions): Promise<number> {
   const out = options.out ?? ((t: string) => process.stdout.write(t));
   const { values } = parseArgs({
@@ -323,6 +356,7 @@ export async function runNight(options: NightOptions): Promise<number> {
       firstPass = false;
       if (closed.size >= maxItems) return exit(0);
 
+      if (canStart) await planIfNeeded(ledger, crew, runId, pausedNow().map((p) => p.ruleKey), options.env);
       const item = nextItem(ledger, pausedNow().map((p) => p.ruleKey));
       const fixerOpen = fixerAvailable(ledger, runId, config.tirion.runsPerNight);
       if (item && (item.status === "claimed" || (canStart && fixerOpen))) {

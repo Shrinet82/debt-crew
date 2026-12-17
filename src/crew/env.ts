@@ -1,5 +1,6 @@
 import type { MemoryIndex } from "../memory/retrieve.js";
 import { join } from "node:path";
+import type { ModelProvider } from "@future-agi/omega-core";
 import type { runTirion } from "../agents/tirion-runner.js";
 import type { GithubClient } from "../clients/github.js";
 import type { SonarClient } from "../clients/sonar.js";
@@ -30,6 +31,7 @@ export interface CrewEnv {
   processEnv?: Record<string, string | undefined>;
   memoryIndex?: MemoryIndex;
   withMemory?: boolean;
+  agentModel?: ModelProvider;
   window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }
 

@@ -15,7 +15,8 @@
     "bench": "node dist/cli/bench.js",
     "bench:report": "node dist/cli/bench-report.js",
     "bench:compare": "node dist/cli/bench-compare.js",
-    "memory:import": "node dist/cli/memory-import.js"
+    "memory:import": "node dist/cli/memory-import.js",
+    "dispatcher:once": "node dist/cli/dispatcher-once.js"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.4.2",

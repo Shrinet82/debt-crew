@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { ModelProvider } from "@future-agi/omega-core";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -161,6 +162,13 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
   let clock = Date.now();
   const crew: Partial<CrewEnv> = {
     cloneUrl: remote,
+    agentModel: {
+      id: "fake",
+      supports: ["text"],
+      async generate() {
+        throw new Error("no model in tests");
+      },
+    } as unknown as ModelProvider,
     sleep: async (ms) => {
       clock += ms;
     },

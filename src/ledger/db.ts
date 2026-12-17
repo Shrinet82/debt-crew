@@ -99,6 +99,7 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   for (const name of ["severity", "bench_of", "bench_label", "bench_arm"]) {
     if (!itemColumns.includes(name)) db.exec(`ALTER TABLE items ADD COLUMN ${name} TEXT`);
   }
+  if (!itemColumns.includes("plan_rank")) db.exec("ALTER TABLE items ADD COLUMN plan_rank INTEGER");
   migrateOutcomes(db);
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
@@ -457,6 +458,7 @@ export interface ItemRow {
   benchOf: string | null;
   benchLabel: string | null;
   benchArm: string | null;
+  planRank: number | null;
 }
 
 interface RawItem {
@@ -471,6 +473,7 @@ interface RawItem {
   bench_of?: string | null;
   bench_label?: string | null;
   bench_arm?: string | null;
+  plan_rank?: number | null;
 }
 
 function toItemRow(raw: RawItem): ItemRow {
@@ -486,6 +489,7 @@ function toItemRow(raw: RawItem): ItemRow {
     benchOf: raw.bench_of ?? null,
     benchLabel: raw.bench_label ?? null,
     benchArm: raw.bench_arm ?? null,
+    planRank: raw.plan_rank ?? null,
   };
 }
 
@@ -516,11 +520,42 @@ export function nextItem(ledger: Ledger, pausedRules: Iterable<string> = []): It
     .prepare(
       `SELECT * FROM items WHERE status IN ('claimed', 'queued')
          AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)
-       ORDER BY (status = 'claimed') DESC, rowid`,
+       ORDER BY (status = 'claimed') DESC, (plan_rank IS NULL), plan_rank, rowid`,
     )
     .all() as RawItem[];
   const raw = rows.find((r) => r.status === "claimed" || !paused.has(r.rule_key));
   return raw ? toItemRow(raw) : undefined;
+}
+
+/** The next queued items for the dispatcher: not paused, not benchmark-reserved, by rowid. */
+export function listPlanCandidates(ledger: Ledger, pausedRules: Iterable<string>, limit: number): ItemRow[] {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
+    .prepare(
+      `SELECT * FROM items WHERE status = 'queued'
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)
+       ORDER BY rowid`,
+    )
+    .all() as RawItem[];
+  return rows.filter((r) => !paused.has(r.rule_key)).slice(0, limit).map(toItemRow);
+}
+
+/** True when a queued, unpaused, non-benchmark item already has a plan rank. */
+export function hasRankedQueued(ledger: Ledger, pausedRules: Iterable<string>): boolean {
+  const paused = new Set(pausedRules);
+  const rows = ledger.db
+    .prepare(
+      `SELECT rule_key FROM items WHERE status = 'queued' AND plan_rank IS NOT NULL
+         AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)`,
+    )
+    .all() as { rule_key: string }[];
+  return rows.some((r) => !paused.has(r.rule_key));
+}
+
+/** Sets plan_rank 1..n for the ids in the given order. Call inside the caller's transaction. */
+export function setPlanRanks(ledger: Ledger, orderedIds: readonly string[]): void {
+  const update = ledger.db.prepare("UPDATE items SET plan_rank = ? WHERE id = ?");
+  orderedIds.forEach((id, i) => update.run(i + 1, id));
 }
 
 export function listBenchmarkItems(ledger: Ledger): string[] {
