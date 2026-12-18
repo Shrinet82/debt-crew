@@ -33,6 +33,7 @@ describe("buildTirionArgs", () => {
       "--prompt-permission-mode", "fail-on-ask",
       "--allow-tool", "a", "--allow-tool", "b", "--deny-tool", "c",
       "--max-model-requests", "40", "--timeout", "30",
+      "--reasoning-effort", "high",
       "--format", "result-json", "--result-file", "/w/r.json", "--prompt", "@/w/p.md",
     ]);
   });
@@ -41,6 +42,10 @@ describe("buildTirionArgs", () => {
     expect(args).not.toContain("--allow-tool");
     expect(args).not.toContain("--deny-tool");
     expect(args.slice(8, 12)).toEqual(["--prompt-permission-mode", "fail-on-ask", "--max-model-requests", "40"]);
+  });
+  it("passes the configured reasoning effort", () => {
+    const args = buildTirionArgs(cfg({ reasoningEffort: "xhigh" }), paths);
+    expect(args[args.indexOf("--reasoning-effort") + 1]).toBe("xhigh");
   });
   it("rejects relative paths", () => {
     expect(() => buildTirionArgs(cfg(), { ...paths, worktree: "t" })).toThrow(/worktree/);

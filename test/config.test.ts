@@ -46,6 +46,7 @@ describe("loadConfig", () => {
     expect(c.tirion.runsPerNight).toBe(15);
     expect(c.tirion.timeoutSeconds).toBe(900);
     expect(c.tirion.allowTools).toEqual([]);
+    expect(c.tirion.reasoningEffort).toBe("high");
     expect(c.limits).toEqual({ maxFiles: 3, maxLines: 80, maxIssuesPerItem: 5 });
     expect(c.filters.types).toEqual(["CODE_SMELL", "BUG"]);
     expect(c.filters.severities).toEqual(["MINOR", "MAJOR", "CRITICAL"]);
@@ -53,6 +54,12 @@ describe("loadConfig", () => {
     expect(c.checks.useDocker).toBe(false);
     expect(c.fakes).toBe(false);
     expect(c.env.discordWebhookUrl).toBeUndefined();
+  });
+
+  it("accepts and validates reasoningEffort", () => {
+    const withEffort = (v: unknown) => write({ ...minimal, tirion: { ...minimal.tirion, reasoningEffort: v } });
+    expect(loadConfig(withEffort("xhigh"), fullEnv).tirion.reasoningEffort).toBe("xhigh");
+    expect(() => loadConfig(withEffort("max"), fullEnv)).toThrow(/reasoningEffort/);
   });
 
   it("expands ~ in workDir", () => {

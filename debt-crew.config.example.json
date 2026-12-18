@@ -25,7 +25,8 @@
     "allowTools": [],
     "denyTools": [],
     "runsPerNight": 15,
-    "timeoutSeconds": 900
+    "timeoutSeconds": 900,
+    "reasoningEffort": "high"
   },
   "limits": {
     "maxFiles": 3,

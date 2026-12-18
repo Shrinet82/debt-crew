@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "session_id": "sess_55517aeccdf9ecf6",
+  "outcome": {
+    "status": "failed"
+  },
+  "exit_code": 1,
+  "exit_classification": "failure",
+  "tools": {
+    "calls": 0,
+    "successes": 0,
+    "errors": 0,
+    "denials": 0
+  },
+  "permissions": {
+    "mode": "auto-approve-ask",
+    "auto_approved": 0,
+    "denied": 0
+  },
+  "usage": {
+    "turn": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "reasoning_output_tokens": null,
+      "cached_input_tokens": null,
+      "cache_write_input_tokens": null,
+      "estimated_usd_micros": null
+    },
+    "session": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "reasoning_output_tokens": null,
+      "cached_input_tokens": null,
+      "cache_write_input_tokens": null,
+      "estimated_usd_micros": null
+    }
+  },
+  "provider": "claude_code",
+  "configured_model": "claude-sonnet-5-5",
+  "model_steps": 0,
+  "sandbox_degraded": false,
+  "approval_bypass": true,
+  "error": "agent error: This Claude plan is unavailable. Check the session’s provider and try again.",
+  "effective_restrictions": {
+    "max_model_requests": 60
+  }
+}

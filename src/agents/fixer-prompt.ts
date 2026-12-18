@@ -68,7 +68,12 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     `- Change at most ${limits.maxFiles} files and ${limits.maxLines} changed lines.`,
     "- Do not run commands.",
     "- Do not commit.",
-    "- If a safe fix is not possible, change nothing and say why.",
+    "- Change nothing only if every rewrite would change behaviour, and then say which behaviour.",
+    "",
+    "## Task",
+    "",
+    "The SonarQube finding is the target. Change the code so SonarQube no longer reports this issue, while keeping behaviour the same. Do not argue that the finding is a false positive.",
+    "For regex findings such as S8786, a fix usually means removing the ambiguity: anchor the pattern, use a possessive-style rewrite with lookahead, bound the repetition, or split into simple string checks.",
   );
   if (input.ruleRecord && input.withMemory !== false) {
     out.push(

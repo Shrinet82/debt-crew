@@ -64,6 +64,8 @@ export function buildTirionArgs(tirion: TirionConfig, paths: TirionPaths): strin
     "40",
     "--timeout",
     String(tirion.timeoutSeconds),
+    "--reasoning-effort",
+    tirion.reasoningEffort ?? "high",
     "--format",
     "result-json",
     "--result-file",

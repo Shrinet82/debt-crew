@@ -167,7 +167,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
 
   let fastFailures = 0;
   function trackLaunch(ctx: StepContext, run: TirionRun): void {
-    fastFailures = isFastFailure(run.elapsedMs, run.result?.usage) ? fastFailures + 1 : 0;
+    fastFailures = isFastFailure(run.elapsedMs, run.result?.usage, run.result?.outcome?.status) ? fastFailures + 1 : 0;
     if (fastFailures < FAST_FAILURES_TO_STOP) return;
     const runId = ctx.runId ?? ctx.itemId;
     if (getFixerState(ctx.ledger, runId).stoppedReason !== null) return;
