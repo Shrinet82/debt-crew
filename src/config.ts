@@ -44,6 +44,7 @@ export const configSchema = z.object({
     denyTools: z.array(z.string()).default([]),
     runsPerNight: z.number().int().positive().default(15),
     timeoutSeconds: z.number().int().positive().default(900),
+    reasoningEffort: z.enum(["low", "medium", "high", "xhigh"]).default("high"),
   }),
   limits: z
     .object({

@@ -132,7 +132,8 @@ export function totalTokens(usage: unknown): number | null {
   return input === null && output === null ? null : (input ?? 0) + (output ?? 0);
 }
 
-export function isFastFailure(elapsedMs: number, usage: unknown): boolean {
+export function isFastFailure(elapsedMs: number, usage: unknown, status?: string): boolean {
+  if (status === "completed") return false;
   if (elapsedMs >= FAST_FAILURE_MS) return false;
   const tokens = totalTokens(usage);
   return tokens === null || tokens < FAST_FAILURE_TOKENS;

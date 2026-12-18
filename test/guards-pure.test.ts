@@ -22,6 +22,9 @@ describe("isFastFailure", () => {
     expect(isFastFailure(1_000, { total_tokens: 999 })).toBe(true);
     expect(isFastFailure(1_000, { total_tokens: 1_000 })).toBe(false);
     expect(isFastFailure(60_000, {})).toBe(false);
+    expect(isFastFailure(1_000, {}, "failed")).toBe(true);
+    expect(isFastFailure(1_000, {}, undefined)).toBe(true);
+    expect(isFastFailure(1_000, {}, "completed")).toBe(false);
   });
 });
 

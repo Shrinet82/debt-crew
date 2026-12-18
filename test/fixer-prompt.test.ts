@@ -16,7 +16,9 @@ describe("buildFixerPrompt", () => {
   it("includes required parts", () => {
     const p = buildFixerPrompt(base);
     for (const s of ["ts:S1481", "Unused locals", "line 12: Remove unused x", "line unknown: Other", "12 | const x = 1;",
-      "`src/a.ts`", "`*.test.*`", "at most 3 files", "80 changed lines", "Do not run commands", "Do not commit", "change nothing"]) {
+      "`src/a.ts`", "`*.test.*`", "at most 3 files", "80 changed lines", "Do not run commands", "Do not commit", "## Task",
+      "The SonarQube finding is the target", "Do not argue that the finding is a false positive", "S8786",
+      "anchor the pattern", "bound the repetition", "Change nothing only if every rewrite would change behaviour, and then say which behaviour"]) {
       expect(p).toContain(s);
     }
   });
