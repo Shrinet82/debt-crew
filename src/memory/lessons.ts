@@ -200,7 +200,7 @@ export interface ScoredLesson extends Lesson {
 
 /**
  * Lessons for a rule that look like the code being fixed: filtered by rule, status and leave-one-out,
- * then ranked by BM25 against each lesson's match text. At most 3, each scoring at least half the best.
+ * then ranked by BM25 against each lesson's match text. At most 3, each scoring at least half the best hit's score.
  */
 export function selectLessons(all: readonly Lesson[], q: LessonQuery): ScoredLesson[] {
   if (q.mode === "off") return [];
@@ -220,9 +220,10 @@ export function selectLessons(all: readonly Lesson[], q: LessonQuery): ScoredLes
   const text = splitIdentifiers([q.ruleKey, ...(q.issueMessages ?? []), q.file ?? "", q.context ?? ""].join("\n"));
   const scored = index.scoreWithStatistics(text, new Set(pool.map((l) => l.id)), pool.length);
   if (scored.ceiling <= 0) return [];
+  const best = scored.hits.reduce((m, h) => Math.max(m, h.score), 0);
   const byId = new Map(pool.map((l) => [l.id, l]));
   return scored.hits
-    .filter((h) => h.score > 0 && h.score >= SHOWN_SCORE_RATIO * scored.ceiling)
+    .filter((h) => h.score > 0 && h.score >= SHOWN_SCORE_RATIO * best)
     .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
     .slice(0, MAX_LESSONS_SHOWN)
     .flatMap((h) => {

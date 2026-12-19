@@ -100,6 +100,15 @@ describe("selectLessons", () => {
     expect(got.map((l) => l.id)).toEqual(["strong"]);
     expect(got[0]?.score).toBeGreaterThan(0);
   });
+  it("ranks against the best hit, not the highest score the query could earn", () => {
+    const words = Array.from({ length: 40 }, (_, i) => `tok${i}x`);
+    const long = { ...q, context: words.join(" ") };
+    const best = lesson({ id: "best", matchText: words.slice(0, 6).join(" "), sourceItemIds: ["b"] });
+    const near = lesson({ id: "near", matchText: words.slice(0, 5).join(" "), sourceItemIds: ["n"] });
+    const low = lesson({ id: "low", matchText: `${words[0]} other words here`, sourceItemIds: ["w"] });
+    const got = selectLessons([low, near, best, filler], long);
+    expect(got.map((l) => l.id)).toEqual(["best", "near"]);
+  });
   it("shows at most three, best first", () => {
     const all = ["a", "b", "c", "d", "e"].map((x) => lesson({ id: x, matchText: "alpha beta gamma delta", sourceItemIds: [x] }));
     const got = selectLessons([...all, filler], q);
@@ -280,6 +289,16 @@ describe("ledger and distill", () => {
       expect(r.lessonScores?.[0]?.score).toBeGreaterThan(0);
       const ev = listEvents(ledger, "night-1").find((e) => e.type === "memory_retrieved");
       expect((ev?.detail as { lessonIds: string[] }).lessonIds).toEqual(["fromX"]);
+    });
+    it("queries lessons with the flagged lines when lessonContext is given", async () => {
+      insertLesson(ledger, { id: "deep", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["z"], matchText: "zebra quokka" });
+      setLessonStatus(ledger, "deep", "promoted", null);
+      const header = `${"license header ".repeat(300)}`;
+      const base = { ...input(true), context: header };
+      const without = await runMemoryStep(ctx("other"), base);
+      expect(without.lessonIds).toBeUndefined();
+      const withLines = await runMemoryStep(ctx("copy"), { ...base, lessonContext: "42: zebra quokka()" });
+      expect(withLines.lessonIds).toEqual(["deep"]);
     });
     it("records withheld lessons for the without arm", async () => {
       const r = await runMemoryStep(ctx("other"), input(false));

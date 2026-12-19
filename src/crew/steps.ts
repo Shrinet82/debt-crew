@@ -35,6 +35,7 @@ import {
 import { checkPausedRules } from "../memory/pause.js";
 import { ruleRecord } from "../memory/record.js";
 import { parseOutcomeId, type RetrievedExample } from "../memory/retrieve.js";
+import { CONTEXT_MAX_CHARS } from "../memory/detail.js";
 import { runMemoryStep } from "../memory/stored.js";
 import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
@@ -212,6 +213,13 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       file: row.file,
       issueMessages: issues.map((i) => i.message),
       context: cut(content, 3000),
+      lessonContext: cut(
+        numberedExcerpt(
+          content,
+          issues.map((i) => i.line),
+        ),
+        CONTEXT_MAX_CHARS,
+      ),
       lessonsMode: cfg.memory.lessons,
     });
     const similar = similarFrom(ctx, stored.examples);

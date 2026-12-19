@@ -27,6 +27,7 @@ export interface MemoryStepInput {
   file: string;
   issueMessages: string[];
   context: string;
+  lessonContext?: string;
   lessonsMode?: LessonsMode;
 }
 
@@ -54,7 +55,7 @@ export async function runMemoryStep(ctx: StepContext, input: MemoryStepInput): P
         mode: input.lessonsMode ?? "off",
         issueMessages: input.issueMessages,
         file: input.file,
-        context: input.context,
+        context: input.lessonContext ?? input.context,
       });
       const lessonIds = chosen.map((l) => l.id);
       const lessonScores = chosen.map((l) => ({ id: l.id, score: l.score }));
