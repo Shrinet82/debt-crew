@@ -23,6 +23,7 @@ import {
   claimItem,
   getItem,
   getFixerState,
+  getLessonsByIds,
   getMemoryOutcome,
   getStep,
   recordEvent,
@@ -209,10 +210,12 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       file: row.file,
       issueMessages: issues.map((i) => i.message),
       context: cut(content, 3000),
+      lessonsMode: cfg.memory.lessons,
     });
     const similar = similarFrom(ctx, stored.examples);
     const prompt = buildFixerPrompt({
       similar,
+      lessons: getLessonsByIds(ctx.ledger, stored.lessonIds ?? []).map((l) => l.text),
       withMemory: stored.withMemory,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),

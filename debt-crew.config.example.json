@@ -55,6 +55,9 @@
   "models": {
     "agent": "bedrock:amazon.nova-lite-v1:0"
   },
+  "memory": {
+    "lessons": "promoted"
+  },
   "checks": {
     "useDocker": false
   }

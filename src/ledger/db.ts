@@ -373,6 +373,80 @@ export function getMemoryOutcome(ledger: Ledger, itemId: string, attempt: number
   return row ? toMemoryOutcome(row) : undefined;
 }
 
+export type LessonStatus = "candidate" | "promoted" | "retired";
+
+export interface Lesson {
+  id: string;
+  ruleKey: string;
+  reasonCode: string;
+  text: string;
+  sourceItemIds: string[];
+  status: LessonStatus;
+  createdUtc: string | null;
+  statusUtc: string | null;
+  statusNote: string | null;
+}
+
+export interface NewLesson {
+  id: string;
+  ruleKey: string;
+  reasonCode: string;
+  text: string;
+  sourceItemIds: string[];
+}
+
+function toLesson(r: Record<string, unknown>): Lesson {
+  return {
+    id: r.id as string,
+    ruleKey: r.rule_key as string,
+    reasonCode: r.reason_code as string,
+    text: r.text as string,
+    sourceItemIds: JSON.parse(r.source_item_ids as string) as string[],
+    status: r.status as LessonStatus,
+    createdUtc: r.created_utc as string | null,
+    statusUtc: r.status_utc as string | null,
+    statusNote: r.status_note as string | null,
+  };
+}
+
+/** Stores a candidate lesson; returns false when the id already exists. */
+export function insertLesson(ledger: Ledger, lesson: NewLesson): boolean {
+  const now = ledger.now();
+  const res = ledger.db
+    .prepare(
+      `INSERT OR IGNORE INTO lessons
+         (id, rule_key, reason_code, text, source_item_ids, status, created_utc, status_utc)
+       VALUES (?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+    )
+    .run(lesson.id, lesson.ruleKey, lesson.reasonCode, lesson.text, JSON.stringify(lesson.sourceItemIds), now, now);
+  return res.changes > 0;
+}
+
+export function listLessons(
+  ledger: Ledger,
+  filter: { statuses?: readonly LessonStatus[]; ruleKey?: string } = {},
+): Lesson[] {
+  const rows = ledger.db.prepare("SELECT * FROM lessons ORDER BY rowid").all() as Record<string, unknown>[];
+  return rows
+    .map(toLesson)
+    .filter((l) => (filter.statuses === undefined || filter.statuses.includes(l.status)) && (filter.ruleKey === undefined || l.ruleKey === filter.ruleKey));
+}
+
+export function getLessonsByIds(ledger: Ledger, ids: readonly string[]): Lesson[] {
+  const byId = new Map(listLessons(ledger).map((l) => [l.id, l]));
+  return ids.flatMap((id) => {
+    const l = byId.get(id);
+    return l ? [l] : [];
+  });
+}
+
+export function setLessonStatus(ledger: Ledger, id: string, status: LessonStatus, note: string | null): boolean {
+  const res = ledger.db
+    .prepare("UPDATE lessons SET status = ?, status_utc = ?, status_note = ? WHERE id = ?")
+    .run(status, ledger.now(), note, id);
+  return res.changes > 0;
+}
+
 export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {
   const rows = ledger.db
     .prepare("SELECT * FROM outcomes WHERE item_id = ? ORDER BY attempt")
@@ -570,6 +644,49 @@ export function insertBenchmarkItems(ledger: Ledger, ids: string[]): void {
   ledger.db.transaction(() => {
     for (const id of ids) insert.run(id, ledger.now());
   })();
+}
+
+export const MAIN_SET = "main";
+
+/** Items of a named set in reservation order. Set "main" reads benchmark_items. */
+export function listSetItems(ledger: Ledger, setName: string): string[] {
+  if (setName === MAIN_SET) return listBenchmarkItems(ledger);
+  const rows = ledger.db
+    .prepare("SELECT item_id FROM benchmark_sets WHERE set_name = ? ORDER BY rowid")
+    .all(setName) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function insertSetItems(ledger: Ledger, setName: string, ids: string[]): void {
+  if (setName === MAIN_SET) {
+    insertBenchmarkItems(ledger, ids);
+    return;
+  }
+  const insert = ledger.db.prepare(
+    "INSERT OR IGNORE INTO benchmark_sets (item_id, set_name, reserved_utc) VALUES (?, ?, ?)",
+  );
+  ledger.db.transaction(() => {
+    for (const id of ids) insert.run(id, setName, ledger.now());
+  })();
+}
+
+/**
+ * Original items (not bench copies) with a REJECT outcome on the item or on one of its bench copies,
+ * for any reason except the given skipped one. Oldest first.
+ */
+export function listRejectedItems(ledger: Ledger, skippedReason: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT i.id FROM items i
+       WHERE i.bench_of IS NULL AND EXISTS (
+         SELECT 1 FROM outcomes o
+         WHERE o.verdict = 'REJECT' AND (o.reason_code IS NULL OR o.reason_code <> ?)
+           AND (o.item_id = i.id OR o.item_id IN (SELECT c.id FROM items c WHERE c.bench_of = i.id))
+       )
+       ORDER BY i.rowid`,
+    )
+    .all(skippedReason) as { id: string }[];
+  return rows.map((r) => r.id);
 }
 
 /** Queued items of a rule that have no outcome and are not benchmark copies. */

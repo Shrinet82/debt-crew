@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS benchmark_items (
   reserved_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS benchmark_sets (
+  item_id TEXT NOT NULL,
+  set_name TEXT NOT NULL,
+  reserved_utc TEXT NOT NULL,
+  PRIMARY KEY (item_id, set_name)
+);
+
 CREATE TABLE IF NOT EXISTS steps (
   item_id TEXT NOT NULL,
   attempt INTEGER NOT NULL,
@@ -68,6 +75,18 @@ CREATE TABLE IF NOT EXISTS events (
   attempt INTEGER,
   step TEXT,
   detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS lessons (
+  id TEXT PRIMARY KEY,
+  rule_key TEXT NOT NULL,
+  reason_code TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source_item_ids TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('candidate', 'promoted', 'retired')),
+  created_utc TEXT,
+  status_utc TEXT,
+  status_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS fixer_state (
