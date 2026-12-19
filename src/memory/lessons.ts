@@ -18,7 +18,7 @@ export const MAX_DIFF_CHARS = 1200;
 export const MAX_ERROR_CHARS = 600;
 export const MAX_MESSAGE_CHARS = 300;
 export const MAX_LESSON_CHARS = 400;
-const SKIPPED_REASON = "TIRION_NO_CHANGE";
+export const SKIPPED_REASON = "TIRION_NO_CHANGE";
 
 export type LessonsMode = "off" | "promoted" | "candidate";
 

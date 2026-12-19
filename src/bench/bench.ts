@@ -16,10 +16,12 @@ import {
   closeLedger,
   createRun,
   getItem,
-  insertBenchmarkItems,
   insertItem,
-  listBenchmarkItems,
+  insertSetItems,
   listMemoryOutcomes,
+  listRejectedItems,
+  listSetItems,
+  MAIN_SET,
   listUnattemptedQueued,
   openLedger,
   recordEvent,
@@ -28,6 +30,7 @@ import {
 } from "../ledger/db.js";
 import { formatRedactedLine } from "../log-line.js";
 import { importHumanDecisions } from "../memory/decisions.js";
+import { SKIPPED_REASON, type LessonsMode } from "../memory/lessons.js";
 import { readOutcomeDetail } from "../memory/detail.js";
 import { buildMemoryIndex } from "../memory/retrieve.js";
 import { dataDirOf, startupRepair, type NightOptions } from "../night.js";
@@ -36,6 +39,7 @@ import { exportRun } from "../runlog.js";
 export const RESERVE_SALT = "20261217";
 export const LABEL_PATTERN = /^[a-z0-9-]+$/;
 export type Arm = "with" | "without";
+const LESSON_MODES: readonly string[] = ["off", "promoted", "candidate"];
 
 const sha256 = (text: string): Buffer => createHash("sha256").update(text).digest();
 
@@ -51,11 +55,41 @@ export interface ReserveResult {
 }
 
 export function reserveBenchmark(ledger: Ledger, ruleKey: string, count: number): ReserveResult {
-  const existing = listBenchmarkItems(ledger);
+  const existing = listSetItems(ledger, MAIN_SET);
   if (existing.length > 0) return { created: false, ids: existing };
   const ids = reserveOrder(listUnattemptedQueued(ledger, ruleKey)).slice(0, count);
-  insertBenchmarkItems(ledger, ids);
+  insertSetItems(ledger, MAIN_SET, ids);
   return { created: true, ids };
+}
+
+/** Reserves items that were rejected (on the item or a bench copy) into a named set; a set is reserved once. */
+export function reserveFromRejected(ledger: Ledger, setName: string, count?: number): ReserveResult {
+  const existing = listSetItems(ledger, setName);
+  if (existing.length > 0) return { created: false, ids: existing };
+  const ordered = reserveOrder(listRejectedItems(ledger, SKIPPED_REASON));
+  const ids = count === undefined ? ordered : ordered.slice(0, count);
+  insertSetItems(ledger, setName, ids);
+  return { created: true, ids };
+}
+
+export const SET_PATTERN = /^[a-z0-9-]+$/;
+
+export interface BenchConfig {
+  set: string;
+  lessons: string | null;
+}
+
+/** Set and lessons mode stored at the start of a label's run; old runs read as set main. */
+export function readBenchConfig(ledger: Ledger, label: string): BenchConfig {
+  const row = ledger.db
+    .prepare("SELECT detail FROM events WHERE run_id = ? AND type = 'bench_config' ORDER BY id LIMIT 1")
+    .get(benchRunId(label)) as { detail: string | null } | undefined;
+  if (!row || row.detail === null) return { set: MAIN_SET, lessons: null };
+  const d = JSON.parse(row.detail) as { set?: unknown; lessons?: unknown };
+  return {
+    set: typeof d.set === "string" ? d.set : MAIN_SET,
+    lessons: typeof d.lessons === "string" ? d.lessons : null,
+  };
 }
 
 export function armOrder(itemId: string, label: string): Arm[] {
@@ -69,9 +103,9 @@ export function benchRunId(label: string): string {
 }
 
 /** Creates the copy items of a label in run order; safe to repeat. Returns their ids. */
-export function createCopies(ledger: Ledger, runId: string, label: string): string[] {
+export function createCopies(ledger: Ledger, runId: string, label: string, setName: string = MAIN_SET): string[] {
   const out: string[] = [];
-  for (const id of listBenchmarkItems(ledger)) {
+  for (const id of listSetItems(ledger, setName)) {
     const original = getItem(ledger, id);
     if (!original) continue;
     for (const arm of armOrder(id, label)) {
@@ -98,11 +132,27 @@ export async function runBench(options: NightOptions): Promise<number> {
   const out = options.out ?? ((t: string) => process.stdout.write(t));
   const { values } = parseArgs({
     args: options.argv,
-    options: { config: { type: "string" }, label: { type: "string" }, until: { type: "string" } },
+    options: {
+      config: { type: "string" },
+      label: { type: "string" },
+      until: { type: "string" },
+      set: { type: "string" },
+      lessons: { type: "string" },
+    },
   });
   const label = values.label ?? "";
   if (!LABEL_PATTERN.test(label)) {
     out("--label must be lowercase letters, digits and -\n");
+    return EXIT_CONFIG;
+  }
+  const setName = values.set ?? MAIN_SET;
+  if (!SET_PATTERN.test(setName)) {
+    out("--set must be lowercase letters, digits and -\n");
+    return EXIT_CONFIG;
+  }
+  const lessonsFlag = values.lessons;
+  if (lessonsFlag !== undefined && !LESSON_MODES.includes(lessonsFlag)) {
+    out("--lessons must be off, promoted or candidate\n");
     return EXIT_CONFIG;
   }
   const runId = benchRunId(label);
@@ -120,9 +170,9 @@ export async function runBench(options: NightOptions): Promise<number> {
     closeLedger(ledger);
     return EXIT_CONFIG;
   }
-  const reserved = listBenchmarkItems(ledger);
+  const reserved = listSetItems(ledger, setName);
   if (reserved.length === 0) {
-    out("no reserved items; run bench:reserve first\n");
+    out(`no reserved items in set ${setName}; run bench:reserve first\n`);
     closeLedger(ledger);
     return EXIT_CONFIG;
   }
@@ -142,7 +192,11 @@ export async function runBench(options: NightOptions): Promise<number> {
   let window;
   try {
     const loaded = loadConfig(resolve(values.config ?? "debt-crew.config.json"), options.env);
-    const config = { ...loaded, tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length } };
+    const config = {
+      ...loaded,
+      tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length },
+      memory: { ...loaded.memory, lessons: (lessonsFlag as LessonsMode | undefined) ?? loaded.memory.lessons },
+    };
     window = windowFor("test", now(), {
       start: config.window.start,
       drainBy: config.window.drainBy,
@@ -173,6 +227,13 @@ export async function runBench(options: NightOptions): Promise<number> {
 
   createRun(ledger, runId, "test");
   recordEvent(ledger, { runId, type: "process_started", detail: { pid: process.pid, bench: label } });
+  if (!ledger.db.prepare("SELECT 1 FROM events WHERE run_id = ? AND type = 'bench_config'").get(runId)) {
+    recordEvent(ledger, {
+      runId,
+      type: "bench_config",
+      detail: { set: setName, lessons: crew.config.memory.lessons },
+    });
+  }
   try {
     await startupRepair(
       ledger,
@@ -191,7 +252,7 @@ export async function runBench(options: NightOptions): Promise<number> {
       detail: { rows: memoryRows.length, hash: crew.memoryIndex.snapshot },
     });
     await prepare(ledger, crew, runId);
-    const copies = createCopies(ledger, runId, label);
+    const copies = createCopies(ledger, runId, label, setName);
     const deps = createRealDeps(crew);
     const closed = new Set(closedInRun(ledger, runId));
     for (const id of copies) {

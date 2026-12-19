@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS benchmark_items (
   reserved_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS benchmark_sets (
+  item_id TEXT NOT NULL,
+  set_name TEXT NOT NULL,
+  reserved_utc TEXT NOT NULL,
+  PRIMARY KEY (item_id, set_name)
+);
+
 CREATE TABLE IF NOT EXISTS steps (
   item_id TEXT NOT NULL,
   attempt INTEGER NOT NULL,

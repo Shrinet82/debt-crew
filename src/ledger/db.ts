@@ -646,6 +646,49 @@ export function insertBenchmarkItems(ledger: Ledger, ids: string[]): void {
   })();
 }
 
+export const MAIN_SET = "main";
+
+/** Items of a named set in reservation order. Set "main" reads benchmark_items. */
+export function listSetItems(ledger: Ledger, setName: string): string[] {
+  if (setName === MAIN_SET) return listBenchmarkItems(ledger);
+  const rows = ledger.db
+    .prepare("SELECT item_id FROM benchmark_sets WHERE set_name = ? ORDER BY rowid")
+    .all(setName) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+export function insertSetItems(ledger: Ledger, setName: string, ids: string[]): void {
+  if (setName === MAIN_SET) {
+    insertBenchmarkItems(ledger, ids);
+    return;
+  }
+  const insert = ledger.db.prepare(
+    "INSERT OR IGNORE INTO benchmark_sets (item_id, set_name, reserved_utc) VALUES (?, ?, ?)",
+  );
+  ledger.db.transaction(() => {
+    for (const id of ids) insert.run(id, setName, ledger.now());
+  })();
+}
+
+/**
+ * Original items (not bench copies) with a REJECT outcome on the item or on one of its bench copies,
+ * for any reason except the given skipped one. Oldest first.
+ */
+export function listRejectedItems(ledger: Ledger, skippedReason: string): string[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT i.id FROM items i
+       WHERE i.bench_of IS NULL AND EXISTS (
+         SELECT 1 FROM outcomes o
+         WHERE o.verdict = 'REJECT' AND (o.reason_code IS NULL OR o.reason_code <> ?)
+           AND (o.item_id = i.id OR o.item_id IN (SELECT c.id FROM items c WHERE c.bench_of = i.id))
+       )
+       ORDER BY i.rowid`,
+    )
+    .all(skippedReason) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
 /** Queued items of a rule that have no outcome and are not benchmark copies. */
 export function listUnattemptedQueued(ledger: Ledger, ruleKey: string): string[] {
   const rows = ledger.db

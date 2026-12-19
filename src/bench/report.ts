@@ -1,6 +1,6 @@
-import { copyId, benchRunId, type Arm } from "./bench.js";
+import { copyId, benchRunId, readBenchConfig, type Arm } from "./bench.js";
 import { totalTokens } from "../crew/pure.js";
-import { listBenchmarkItems, type Ledger } from "../ledger/db.js";
+import { listSetItems, type Ledger } from "../ledger/db.js";
 import {
   computeBenchStats,
   type ArmResult,
@@ -18,6 +18,10 @@ export interface CheckpointReport {
   stats: BenchStats;
   pairs: BenchPair[];
   snapshot: MemorySnapshot;
+  set: string;
+  lessons: string | null;
+  /** Lesson ids shown in the with arm, per item. */
+  lessonsShown: Record<string, string[]>;
 }
 
 function secondsBetween(start: string | null, end: string | null): number | null {
@@ -62,16 +66,39 @@ export function readSnapshot(ledger: Ledger, label: string): MemorySnapshot {
   };
 }
 
-export function buildPairs(ledger: Ledger, label: string): BenchPair[] {
-  return listBenchmarkItems(ledger).map((itemId) => {
+/** Lesson ids shown in the with arm of each item of the label's set. */
+export function readLessonsShown(ledger: Ledger, label: string, setName: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const itemId of listSetItems(ledger, setName)) {
+    const row = ledger.db
+      .prepare("SELECT detail FROM events WHERE item_id = ? AND type = 'memory_retrieved' ORDER BY id LIMIT 1")
+      .get(copyId(itemId, label, "with")) as { detail: string | null } | undefined;
+    const d = row?.detail ? (JSON.parse(row.detail) as { lessonIds?: unknown }) : {};
+    out[itemId] = Array.isArray(d.lessonIds) ? d.lessonIds.filter((x): x is string => typeof x === "string") : [];
+  }
+  return out;
+}
+
+export function buildPairs(ledger: Ledger, label: string, setName?: string): BenchPair[] {
+  const name = setName ?? readBenchConfig(ledger, label).set;
+  return listSetItems(ledger, name).map((itemId) => {
     const side = (arm: Arm): ArmResult | null => readArm(ledger, copyId(itemId, label, arm));
     return { itemId, withResult: side("with"), withoutResult: side("without") };
   });
 }
 
 export function buildCheckpoint(ledger: Ledger, label: string): CheckpointReport {
-  const pairs = buildPairs(ledger, label);
-  return { label, pairs, stats: computeBenchStats(pairs), snapshot: readSnapshot(ledger, label) };
+  const config = readBenchConfig(ledger, label);
+  const pairs = buildPairs(ledger, label, config.set);
+  return {
+    label,
+    pairs,
+    stats: computeBenchStats(pairs),
+    snapshot: readSnapshot(ledger, label),
+    set: config.set,
+    lessons: config.lessons,
+    lessonsShown: readLessonsShown(ledger, label, config.set),
+  };
 }
 
 /** Labels of benchmark runs, oldest first. */
@@ -101,6 +128,9 @@ export function formatReport(report: CheckpointReport): string {
     "",
     `Verdict: **${stats.verdict}**`,
     "",
+    `Set: ${report.set}`,
+    `Lessons: ${report.lessons ?? "n/a"}`,
+    "",
     `- n (counted pairs): ${stats.n}`,
     `- b (only with kept): ${stats.b}`,
     `- c (only without kept): ${stats.c}`,
@@ -119,9 +149,12 @@ export function formatReport(report: CheckpointReport): string {
     "",
     "## Items",
     "",
-    "| item | with | without | reasons (with / without) |",
-    "| --- | --- | --- | --- |",
-    ...report.pairs.map((p) => `| ${p.itemId} | ${cell(p.withResult)} | ${cell(p.withoutResult)} | ${reasons(p)} |`),
+    "| item | with | without | reasons (with / without) | lessons shown |",
+    "| --- | --- | --- | --- | --- |",
+    ...report.pairs.map(
+      (p) =>
+        `| ${p.itemId} | ${cell(p.withResult)} | ${cell(p.withoutResult)} | ${reasons(p)} | ${report.lessonsShown[p.itemId]?.length ?? 0} |`,
+    ),
     "",
   ];
   return lines.join("\n");
