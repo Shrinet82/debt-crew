@@ -16,6 +16,7 @@
     "bench:report": "node dist/cli/bench-report.js",
     "bench:compare": "node dist/cli/bench-compare.js",
     "memory:import": "node dist/cli/memory-import.js",
+    "lessons:distill": "node dist/cli/lessons-distill.js",
     "dispatcher:once": "node dist/cli/dispatcher-once.js",
     "report": "node dist/report-cli.js"
   },

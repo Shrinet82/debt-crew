@@ -70,6 +70,18 @@ CREATE TABLE IF NOT EXISTS events (
   detail TEXT
 );
 
+CREATE TABLE IF NOT EXISTS lessons (
+  id TEXT PRIMARY KEY,
+  rule_key TEXT NOT NULL,
+  reason_code TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source_item_ids TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('candidate', 'promoted', 'retired')),
+  created_utc TEXT,
+  status_utc TEXT,
+  status_note TEXT
+);
+
 CREATE TABLE IF NOT EXISTS fixer_state (
   run_id TEXT PRIMARY KEY,
   runs_used INTEGER NOT NULL DEFAULT 0,

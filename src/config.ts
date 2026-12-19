@@ -78,6 +78,9 @@ export const configSchema = z.object({
       agent: "bedrock:amazon.nova-lite-v1:0",
       prices: { inputPerMillion: 0.06, outputPerMillion: 0.24 },
     }),
+  memory: z
+    .object({ lessons: z.enum(["off", "promoted", "candidate"]).default("promoted") })
+    .default({ lessons: "promoted" }),
   checks: z
     .object({ useDocker: z.boolean().default(false) })
     .default({ useDocker: false }),

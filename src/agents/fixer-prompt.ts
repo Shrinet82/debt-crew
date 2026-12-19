@@ -40,6 +40,7 @@ export interface FixerPromptInput {
   ruleRecord?: RuleRecord;
   withMemory?: boolean;
   similar?: SimilarExample[];
+  lessons?: string[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
   retry?: { failure: string; previousDiff: string };
 }
@@ -75,6 +76,10 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     "The SonarQube finding is the target. Change the code so SonarQube no longer reports this issue, while keeping behaviour the same. Do not argue that the finding is a false positive.",
     "For regex findings such as S8786, a fix usually means removing the ambiguity: anchor the pattern, use a possessive-style rewrite with lookahead, bound the repetition, or split into simple string checks.",
   );
+  if (input.lessons && input.lessons.length > 0 && input.withMemory !== false) {
+    out.push("", "## Lessons from past failures", "");
+    for (const text of input.lessons) out.push(`- ${text}`);
+  }
   if (input.ruleRecord && input.withMemory !== false) {
     out.push(
       "",

@@ -373,6 +373,80 @@ export function getMemoryOutcome(ledger: Ledger, itemId: string, attempt: number
   return row ? toMemoryOutcome(row) : undefined;
 }
 
+export type LessonStatus = "candidate" | "promoted" | "retired";
+
+export interface Lesson {
+  id: string;
+  ruleKey: string;
+  reasonCode: string;
+  text: string;
+  sourceItemIds: string[];
+  status: LessonStatus;
+  createdUtc: string | null;
+  statusUtc: string | null;
+  statusNote: string | null;
+}
+
+export interface NewLesson {
+  id: string;
+  ruleKey: string;
+  reasonCode: string;
+  text: string;
+  sourceItemIds: string[];
+}
+
+function toLesson(r: Record<string, unknown>): Lesson {
+  return {
+    id: r.id as string,
+    ruleKey: r.rule_key as string,
+    reasonCode: r.reason_code as string,
+    text: r.text as string,
+    sourceItemIds: JSON.parse(r.source_item_ids as string) as string[],
+    status: r.status as LessonStatus,
+    createdUtc: r.created_utc as string | null,
+    statusUtc: r.status_utc as string | null,
+    statusNote: r.status_note as string | null,
+  };
+}
+
+/** Stores a candidate lesson; returns false when the id already exists. */
+export function insertLesson(ledger: Ledger, lesson: NewLesson): boolean {
+  const now = ledger.now();
+  const res = ledger.db
+    .prepare(
+      `INSERT OR IGNORE INTO lessons
+         (id, rule_key, reason_code, text, source_item_ids, status, created_utc, status_utc)
+       VALUES (?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+    )
+    .run(lesson.id, lesson.ruleKey, lesson.reasonCode, lesson.text, JSON.stringify(lesson.sourceItemIds), now, now);
+  return res.changes > 0;
+}
+
+export function listLessons(
+  ledger: Ledger,
+  filter: { statuses?: readonly LessonStatus[]; ruleKey?: string } = {},
+): Lesson[] {
+  const rows = ledger.db.prepare("SELECT * FROM lessons ORDER BY rowid").all() as Record<string, unknown>[];
+  return rows
+    .map(toLesson)
+    .filter((l) => (filter.statuses === undefined || filter.statuses.includes(l.status)) && (filter.ruleKey === undefined || l.ruleKey === filter.ruleKey));
+}
+
+export function getLessonsByIds(ledger: Ledger, ids: readonly string[]): Lesson[] {
+  const byId = new Map(listLessons(ledger).map((l) => [l.id, l]));
+  return ids.flatMap((id) => {
+    const l = byId.get(id);
+    return l ? [l] : [];
+  });
+}
+
+export function setLessonStatus(ledger: Ledger, id: string, status: LessonStatus, note: string | null): boolean {
+  const res = ledger.db
+    .prepare("UPDATE lessons SET status = ?, status_utc = ?, status_note = ? WHERE id = ?")
+    .run(status, ledger.now(), note, id);
+  return res.changes > 0;
+}
+
 export function listOutcomes(ledger: Ledger, itemId: string): Outcome[] {
   const rows = ledger.db
     .prepare("SELECT * FROM outcomes WHERE item_id = ? ORDER BY attempt")

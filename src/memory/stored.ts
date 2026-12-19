@@ -1,6 +1,7 @@
 import type { StepContext } from "../crew/attempt.js";
 import { runStep } from "../crew/step.js";
-import { getItem, recordEvent, type Json } from "../ledger/db.js";
+import { getItem, listLessons, recordEvent, type Json } from "../ledger/db.js";
+import { selectLessons, type LessonsMode } from "./lessons.js";
 import { retrieveExamples, type MemoryIndex, type RetrievedExample } from "./retrieve.js";
 
 export interface StoredMemory {
@@ -8,6 +9,8 @@ export interface StoredMemory {
   examples: RetrievedExample[];
   withMemory: boolean;
   withheld?: RetrievedExample[];
+  lessonIds?: string[];
+  withheldLessonIds?: string[];
 }
 
 export interface MemoryStepInput {
@@ -17,6 +20,7 @@ export interface MemoryStepInput {
   file: string;
   issueMessages: string[];
   context: string;
+  lessonsMode?: LessonsMode;
 }
 
 /** Runs retrieval once per (item, attempt); a replay returns the stored result. */
@@ -36,11 +40,18 @@ export async function runMemoryStep(ctx: StepContext, input: MemoryStepInput): P
             excludeItemIds: benchOf === null ? [] : [benchOf],
           })
         : [];
+      const lessonIds = selectLessons(listLessons(ctx.ledger), {
+        ruleKey: input.ruleKey,
+        itemId: ctx.itemId,
+        benchOf,
+        mode: input.lessonsMode ?? "off",
+      }).map((l) => l.id);
       const stored: StoredMemory = {
         snapshot: input.memoryIndex?.snapshot ?? "",
         examples: input.withMemory ? retrieved : [],
         withMemory: input.withMemory,
         ...(input.withMemory ? {} : { withheld: retrieved }),
+        ...(lessonIds.length === 0 ? {} : input.withMemory ? { lessonIds } : { withheldLessonIds: lessonIds }),
       };
       recordEvent(ctx.ledger, {
         runId: ctx.runId,
