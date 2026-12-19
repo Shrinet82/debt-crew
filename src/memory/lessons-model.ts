@@ -5,7 +5,7 @@ import type { AskLesson } from "./lessons.js";
 export const LESSON_TIMEOUT_MS = 60_000;
 
 const INSTRUCTIONS =
-  "You write short lessons for a code-fixing agent from its rejected attempts. Answer with one lesson of at most 2 sentences, in the form \"Do not ...; instead ...\". No preamble, no lists, no code fences.";
+  "You write short lessons for a code-fixing agent from its rejected attempts. Each lesson comes from one failed attempt and its evidence. Answer with one lesson of at most 2 sentences, in the form \"Do not <the specific construct or change that was made>, because <what broke, from the evidence>; instead <a concrete alternative that keeps the same matches>.\" Name the construct; no general advice, no preamble, no lists, no code fences.";
 
 /** Builds the model call for one lesson, run as an Omega agent step on the given provider. */
 export function createLessonAsk(inner: ModelProvider, timeoutMs: number = LESSON_TIMEOUT_MS): AskLesson {

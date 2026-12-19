@@ -22,7 +22,7 @@ import {
   countQueued,
   writeOutcome,
 } from "../src/ledger/db.js";
-import { git, makeHarness, readCalls, FILE, RULE, originalIssue, type Harness } from "./fakes/crew-harness.js";
+import { git, makeHarness, readCalls, untilLater, FILE, RULE, originalIssue, type Harness } from "./fakes/crew-harness.js";
 
 beforeAll(() => {
   process.env.GIT_AUTHOR_NAME = "t";
@@ -66,7 +66,7 @@ const realisticTirion: typeof runTirion = async (opts) => {
 
 function bench(h: Harness, label: string, crew: Partial<Harness["crew"]> = {}) {
   return runBench({
-    argv: ["--config", h.configPath, "--label", label, "--until", "23:30"],
+    argv: ["--config", h.configPath, "--label", label, "--until", untilLater(h.crew.nowMs as () => number)],
     env: h.env,
     repoRoot: h.repoRoot,
     clients: { github: h.github, sonar: benchSonar(h) },

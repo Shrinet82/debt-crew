@@ -1,13 +1,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildFixerPrompt, type FixerPromptInput } from "../src/agents/fixer-prompt.js";
 import type { StepContext } from "../src/crew/attempt.js";
 import {
   closeLedger,
   createRun,
+  finishStep,
   getLessonsByIds,
+  type DistillOutcome,
   insertItem,
   insertLesson,
   listEvents,
@@ -16,59 +19,52 @@ import {
   setLessonStatus,
   writeOutcome,
   type Lesson,
+  type Json,
   type Ledger,
-  type MemoryOutcome,
 } from "../src/ledger/db.js";
 import {
   buildLessonPrompt,
   checkLesson,
   distillLessons,
-  groupRejections,
   lessonId,
   lessonsRunId,
+  retireLessons,
   selectLessons,
   type AskLesson,
+  type DistillDeps,
 } from "../src/memory/lessons.js";
 import { runMemoryStep } from "../src/memory/stored.js";
 
-const out = (over: Partial<MemoryOutcome>): MemoryOutcome => ({
+const out = (over: Partial<DistillOutcome>): DistillOutcome => ({
   itemId: "a", attempt: 1, verdict: "REJECT", reasonCode: "BUILD_FAIL", humanDecision: null, runId: "night-1",
-  ruleKey: "S1", file: "f.ts", linesChanged: 1, diff: "--- a\n+++ b\n-x\n+(?!\\s)y\n ctx", context: null,
-  issueMessages: JSON.stringify(["msg"]), prNumber: null, createdUtc: null, decidedUtc: null, detailError: "boom", ...over,
+  ruleKey: "S1", file: "f.ts", linesChanged: 1, diff: "--- a\n+++ b\n-x\n+(?!\\s)y\n ctx", context: "const re = /x/;",
+  issueMessages: JSON.stringify(["msg"]), prNumber: null, createdUtc: null, decidedUtc: null, detailError: null, benchOf: null, ...over,
 });
 
 const lesson = (over: Partial<Lesson>): Lesson => ({
   id: "l1", ruleKey: "S1", reasonCode: "BUILD_FAIL", text: "Do not x; instead y.", sourceItemIds: ["z"],
-  status: "promoted", createdUtc: "2026-01-01", statusUtc: null, statusNote: null, ...over,
+  status: "promoted", createdUtc: "2026-01-01", statusUtc: null, statusNote: null, matchText: "alpha beta gamma delta", ...over,
 });
 
 describe("pure helpers", () => {
-  it("groups rejections by rule and reason and skips no-change", () => {
-    const groups = groupRejections([
-      out({ itemId: "a" }), out({ itemId: "b" }), out({ itemId: "c", reasonCode: "TEST_FAIL" }),
-      out({ itemId: "d", reasonCode: "TIRION_NO_CHANGE" }), out({ itemId: "e", verdict: "KEEP" }),
-      out({ itemId: "f", ruleKey: null }), out({ itemId: "g", reasonCode: null }),
-    ]);
-    expect(groups.map((g) => [g.ruleKey, g.reasonCode, g.rows.length])).toEqual([["S1", "BUILD_FAIL", 2], ["S1", "TEST_FAIL", 1]]);
+  it("hashes ids from rule, reason, outcome item and attempt", () => {
+    expect(lessonId("S1", "R", "a", 1)).toBe(lessonId("S1", "R", "a", 1));
+    expect(lessonId("S1", "R", "a", 1)).not.toBe(lessonId("S1", "R", "a", 2));
+    expect(lessonId("S1", "R", "a", 1)).not.toBe(lessonId("S1", "R", "b", 1));
+    expect(lessonId("S1", "R", "a", 1)).not.toBe(lessonId("S2", "R", "a", 1));
+    expect(lessonId("S1", "R", "a", 1)).toHaveLength(16);
   });
-  it("hashes ids stably regardless of order", () => {
-    expect(lessonId("S1", "R", ["b", "a"])).toBe(lessonId("S1", "R", ["a", "b", "a"]));
-    expect(lessonId("S1", "R", ["a"])).not.toBe(lessonId("S2", "R", ["a"]));
-    expect(lessonId("S1", "R", ["a"])).toHaveLength(16);
-    expect(lessonId("S1", "R", ["b", "B", "a", "10", "9"])).toBe(lessonId("S1", "R", ["9", "10", "a", "B", "b"]));
-  });
-  it("builds a capped prompt with changed lines only", () => {
-    const rows = Array.from({ length: 7 }, (_, i) => out({ itemId: `i${i}`, diff: `+${"x".repeat(5000)}`, detailError: "e".repeat(5000) }));
-    const p = buildLessonPrompt({ ruleKey: "S1", reasonCode: "BUILD_FAIL", rows });
-    expect(p).toContain("Do not ...; instead ...");
-    expect(p).toContain("## Attempt 5");
-    expect(p).not.toContain("## Attempt 6");
+  it("builds a capped prompt with the flagged code, changed lines and evidence", () => {
+    const p = buildLessonPrompt(out({ diff: `+${"x".repeat(5000)}`, context: "c".repeat(5000) }), "Error: boom");
+    expect(p).toContain("Do not <the specific construct");
     expect(p).toContain("[cut]");
-    expect(p.length).toBeLessThan(12_000);
-    const small = buildLessonPrompt({ ruleKey: "S1", reasonCode: "BUILD_FAIL", rows: [out({})] });
+    expect(p.length).toBeLessThan(5000);
+    const small = buildLessonPrompt(out({}), "Unterminated regexp literal");
     expect(small).toContain("+(?!\\s)y");
     expect(small).not.toContain("ctx");
     expect(small).toContain("- msg");
+    expect(small).toContain("const re = /x/;");
+    expect(small).toContain("Unterminated regexp literal");
   });
   it("checks answers", () => {
     expect(checkLesson("  Do not a; instead b.  ")).toEqual({ ok: true, text: "Do not a; instead b." });
@@ -79,7 +75,8 @@ describe("pure helpers", () => {
 });
 
 describe("selectLessons", () => {
-  const q = { ruleKey: "S1", itemId: "me", benchOf: null, mode: "promoted" as const };
+  const q = { ruleKey: "S1", itemId: "me", benchOf: null, mode: "promoted" as const, context: "alpha beta gamma delta" };
+  const filler = lesson({ id: "filler", matchText: "banana cherry", sourceItemIds: ["f"] });
   it("matches the rule", () => {
     expect(selectLessons([lesson({}), lesson({ id: "l2", ruleKey: "S2" })], q).map((l) => l.id)).toEqual(["l1"]);
   });
@@ -93,9 +90,24 @@ describe("selectLessons", () => {
     expect(selectLessons(all, { ...q, mode: "candidate" }).map((l) => l.id).sort()).toEqual(["c", "p"]);
     expect(selectLessons(all, { ...q, mode: "off" })).toEqual([]);
   });
-  it("caps at five, newest first", () => {
-    const all = Array.from({ length: 7 }, (_, i) => lesson({ id: `l${i}`, createdUtc: `2026-01-0${i + 1}` }));
-    expect(selectLessons(all, q).map((l) => l.id)).toEqual(["l6", "l5", "l4", "l3", "l2"]);
+  it("never shows lessons without match text", () => {
+    expect(selectLessons([lesson({ id: "old", matchText: null }), lesson({ id: "empty", matchText: "" })], q)).toEqual([]);
+  });
+  it("ranks the matching lesson first and drops the weak one", () => {
+    const strong = lesson({ id: "strong", matchText: "alpha beta gamma delta", sourceItemIds: ["s"] });
+    const weak = lesson({ id: "weak", matchText: "alpha banana cherry", sourceItemIds: ["w"] });
+    const got = selectLessons([weak, filler, strong], q);
+    expect(got.map((l) => l.id)).toEqual(["strong"]);
+    expect(got[0]?.score).toBeGreaterThan(0);
+  });
+  it("shows at most three, best first", () => {
+    const all = ["a", "b", "c", "d", "e"].map((x) => lesson({ id: x, matchText: "alpha beta gamma delta", sourceItemIds: [x] }));
+    const got = selectLessons([...all, filler], q);
+    expect(got).toHaveLength(3);
+    expect(got[0]?.score).toBeGreaterThanOrEqual(got[2]?.score ?? 0);
+  });
+  it("shows nothing when nothing matches", () => {
+    expect(selectLessons([lesson({ matchText: "banana" }), filler], q)).toEqual([]);
   });
 });
 
@@ -127,44 +139,109 @@ describe("ledger and distill", () => {
     closeLedger(ledger);
     rmSync(dir, { recursive: true, force: true });
   });
-  const seed = (id: string, benchOf?: string) => {
-    insertItem(ledger, { id, runId: "night-1", ruleKey: "S1", file: "f.ts", benchOf });
-    writeOutcome(ledger, { itemId: id, attempt: 1, verdict: "REJECT", reasonCode: "BUILD_FAIL" }, {
-      runId: "night-1", ruleKey: "S1", file: "f.ts", diff: "+a", detailError: "err", issueMessages: JSON.stringify(["m"]),
+  const seed = (id: string, over: { benchOf?: string; reason?: string; attempt?: number; prNumber?: number } = {}) => {
+    insertItem(ledger, { id, runId: "night-1", ruleKey: "S1", file: "f.ts", benchOf: over.benchOf });
+    writeOutcome(ledger, { itemId: id, attempt: over.attempt ?? 1, verdict: "REJECT", reasonCode: over.reason ?? "BUILD_FAIL" }, {
+      runId: "night-1", ruleKey: "S1", file: "f.ts", diff: "-x\n+a", context: "ctx code", issueMessages: JSON.stringify(["m"]),
+      prNumber: over.prNumber ?? null,
     });
   };
-  const deps = (ask: AskLesson) => ({ ask, modelId: "m", prices: { inputPerMillion: 1, outputPerMillion: 2 }, runId: "night-1" });
+  const step = (id: string, name: string, result: Json) => finishStep(ledger, { itemId: id, attempt: 1, step: name }, "done", result);
+  const deps = (ask: AskLesson, extra: Partial<DistillDeps> = {}) => ({
+    ask, modelId: "m", prices: { inputPerMillion: 1, outputPerMillion: 2 }, runId: "night-1", ...extra,
+  });
+  const answer = (calls: string[]): AskLesson => (p) => {
+    calls.push(p);
+    return Promise.resolve({ text: "Do not a, because b; instead c.", inputTokens: 1_000_000, outputTokens: 500_000 });
+  };
 
   it("inserts, lists, updates and fetches lessons", () => {
-    expect(insertLesson(ledger, { id: "l1", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["a"] })).toBe(true);
+    expect(insertLesson(ledger, { id: "l1", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["a"], matchText: "m" })).toBe(true);
     expect(insertLesson(ledger, { id: "l1", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["a"] })).toBe(false);
     insertLesson(ledger, { id: "l2", ruleKey: "S2", reasonCode: "R", text: "u", sourceItemIds: ["b"] });
     expect(listLessons(ledger, { statuses: ["candidate"], ruleKey: "S1" }).map((l) => l.id)).toEqual(["l1"]);
     expect(setLessonStatus(ledger, "l1", "promoted", "good")).toBe(true);
     expect(setLessonStatus(ledger, "nope", "promoted", null)).toBe(false);
-    expect(listLessons(ledger, { statuses: ["promoted"] })[0]).toMatchObject({ id: "l1", statusNote: "good", sourceItemIds: ["a"] });
+    expect(listLessons(ledger, { statuses: ["promoted"] })[0]).toMatchObject({ id: "l1", statusNote: "good", sourceItemIds: ["a"], matchText: "m" });
+    expect(listLessons(ledger).find((l) => l.id === "l2")?.matchText).toBeNull();
     expect(getLessonsByIds(ledger, ["l2", "missing", "l1"]).map((l) => l.id)).toEqual(["l2", "l1"]);
   });
 
-  it("distills one candidate per group, records events, and is repeatable", async () => {
+  it("adds match_text to a ledger created before the column existed", () => {
+    const old = join(dir, "old.db");
+    const raw = new Database(old);
+    raw.exec("CREATE TABLE lessons (id TEXT PRIMARY KEY, rule_key TEXT NOT NULL, reason_code TEXT NOT NULL, text TEXT NOT NULL, source_item_ids TEXT NOT NULL, status TEXT NOT NULL, created_utc TEXT, status_utc TEXT, status_note TEXT)");
+    raw.close();
+    const migrated = openLedger(old);
+    insertLesson(migrated, { id: "x", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: [], matchText: "m" });
+    expect(listLessons(migrated)[0]?.matchText).toBe("m");
+    closeLedger(migrated);
+  });
+
+  it("distills one lesson per failed attempt, bench copies with the original as source, and never twice", async () => {
     seed("a");
-    seed("b", "a");
-    seed("c");
+    seed("b", { benchOf: "a" });
+    seed("c", { reason: "TIRION_NO_CHANGE" });
+    seed("d", { reason: "INFRA_FAIL" });
+    seed("e", { reason: "TEST_FAIL", attempt: 2 });
+    step("a", "local_checks", { reasonCode: "BUILD_FAIL", output: { build: "Error [RollupError]: Unterminated regexp literal in /w/worktrees/a/src/odin.js" } });
     const calls: string[] = [];
-    const ask: AskLesson = (p) => {
-      calls.push(p);
-      return Promise.resolve({ text: "Do not a; instead b.", inputTokens: 1_000_000, outputTokens: 500_000 });
-    };
-    const lines = await distillLessons(ledger, deps(ask));
-    expect(lines).toHaveLength(1);
-    expect(calls).toHaveLength(1);
+    const lines = await distillLessons(ledger, deps(answer(calls)));
+    expect(lines).toHaveLength(3);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toContain("Unterminated regexp literal in src/odin.js");
     const stored = listLessons(ledger);
-    expect(stored).toHaveLength(1);
-    expect(stored[0]).toMatchObject({ status: "candidate", sourceItemIds: ["a", "c"] });
+    expect(stored.map((l) => l.sourceItemIds)).toEqual([["a"], ["a"], ["e"]]);
+    expect(stored[0]).toMatchObject({ status: "candidate" });
+    expect(stored[0]?.matchText).toContain("ctx code");
+    expect(stored[0]?.matchText).toContain("+a");
     const ev = listEvents(ledger, "night-1").find((e) => e.type === "lesson_distilled");
-    expect(ev?.detail).toMatchObject({ rule: "S1", reason: "BUILD_FAIL", sources: ["a", "c"], inputTokens: 1_000_000, costUsd: 2 });
-    expect(await distillLessons(ledger, deps(ask))).toHaveLength(0);
-    expect(calls).toHaveLength(1);
+    expect(ev?.detail).toMatchObject({ rule: "S1", reason: "BUILD_FAIL", sources: ["a"], inputTokens: 1_000_000, costUsd: 2 });
+    expect(await distillLessons(ledger, deps(answer(calls)))).toHaveLength(0);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("fetches new issues once for an old attempt, leaving out the original issues", async () => {
+    seed("a", { reason: "NEW_SONAR_ISSUES", prNumber: 7 });
+    step("a", "claimed", { issues: [{ rule: "S1", file: "f.ts", line: 5, message: "orig" }] });
+    step("a", "sonar_checked", { newSonarIssues: 1, targetIssuesPresent: 0 });
+    const asked: [string, number][] = [];
+    const sonar = {
+      pullRequestNewIssues(key: string, pr: number) {
+        asked.push([key, pr]);
+        return Promise.resolve([
+          { key: "1", rule: "S1", severity: "", type: "", component: "", file: "f.ts", line: 6, message: "orig" },
+          { key: "2", rule: "S9", severity: "", type: "", component: "", file: "f.ts", line: 90, message: "fresh problem" },
+        ]);
+      },
+    };
+    const calls: string[] = [];
+    await distillLessons(ledger, deps(answer(calls), { sonar, projectKey: "proj" }));
+    expect(asked).toEqual([["proj", 7]]);
+    expect(calls[0]).toContain("S9: fresh problem");
+    expect(calls[0]).not.toContain("S1: orig");
+  });
+
+  it("falls back to the count sentence when the fetch fails or there is no client", async () => {
+    seed("a", { reason: "NEW_SONAR_ISSUES", prNumber: 7 });
+    step("a", "sonar_checked", { newSonarIssues: 2, targetIssuesPresent: 0 });
+    const failing = { pullRequestNewIssues: () => Promise.reject(new Error("gone")) };
+    const calls: string[] = [];
+    await distillLessons(ledger, deps(answer(calls), { sonar: failing, projectKey: "proj" }));
+    expect(calls[0]).toContain("SonarQube reported 2 new issues in the changed code.");
+    seed("b", { reason: "NEW_SONAR_ISSUES" });
+    step("b", "sonar_checked", { newSonarIssues: 3, targetIssuesPresent: 0 });
+    await distillLessons(ledger, deps(answer(calls)));
+    expect(calls[1]).toContain("SonarQube reported 3 new issues");
+  });
+
+  it("uses stored new issues without calling SonarQube", async () => {
+    seed("a", { reason: "NEW_SONAR_ISSUES", prNumber: 7 });
+    step("a", "sonar_checked", { newSonarIssues: 1, targetIssuesPresent: 0, newIssues: [{ rule: "S2", message: "kept msg", line: 3 }] });
+    const sonar = { pullRequestNewIssues: () => Promise.reject(new Error("must not be called")) };
+    const calls: string[] = [];
+    await distillLessons(ledger, deps(answer(calls), { sonar, projectKey: "proj" }));
+    expect(calls[0]).toContain("S2: kept msg");
   });
 
   it("records an event and skips on model error or bad answer", async () => {
@@ -176,21 +253,31 @@ describe("ledger and distill", () => {
     expect(kinds).toEqual(["model_error", "bad_answer"]);
   });
 
+  it("retires lessons with a note and an event, keeping the rows", () => {
+    insertLesson(ledger, { id: "l1", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["a"] });
+    expect(retireLessons(ledger, ["l1", "nope"], "too vague", "night-1")).toEqual(["nope"]);
+    expect(listLessons(ledger)).toHaveLength(1);
+    expect(listLessons(ledger)[0]).toMatchObject({ status: "retired", statusNote: "too vague" });
+    expect(listEvents(ledger, "night-1").some((e) => e.type === "lesson_retired")).toBe(true);
+  });
+
   describe("memory step", () => {
     const ctx = (itemId: string): StepContext => ({ ledger, itemId, attempt: 1, runId: "night-1", prior: () => null });
-    const input = (withMemory: boolean) => ({ withMemory, ruleKey: "S1", file: "f.ts", issueMessages: [], context: "", lessonsMode: "promoted" as const });
+    const input = (withMemory: boolean) => ({ withMemory, ruleKey: "S1", file: "f.ts", issueMessages: [], context: "alpha beta", lessonsMode: "promoted" as const });
     beforeEach(() => {
       insertItem(ledger, { id: "orig", runId: "night-1", ruleKey: "S1", file: "f.ts" });
       insertItem(ledger, { id: "copy", runId: "night-1", ruleKey: "S1", file: "f.ts", benchOf: "orig" });
       insertItem(ledger, { id: "other", runId: "night-1", ruleKey: "S1", file: "f.ts" });
-      insertLesson(ledger, { id: "fromOrig", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["orig"] });
-      insertLesson(ledger, { id: "fromX", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["x"] });
-      setLessonStatus(ledger, "fromOrig", "promoted", null);
-      setLessonStatus(ledger, "fromX", "promoted", null);
+      insertLesson(ledger, { id: "fromOrig", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["orig"], matchText: "alpha beta" });
+      insertLesson(ledger, { id: "fromX", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["x"], matchText: "alpha beta" });
+      insertLesson(ledger, { id: "unrelated", ruleKey: "S1", reasonCode: "R", text: "t", sourceItemIds: ["y"], matchText: "banana cherry" });
+      for (const id of ["fromOrig", "fromX", "unrelated"]) setLessonStatus(ledger, id, "promoted", null);
     });
-    it("stores chosen lessons, leaving out the bench original's", async () => {
+    it("stores chosen lessons with scores, leaving out the bench original's", async () => {
       const r = await runMemoryStep(ctx("copy"), input(true));
       expect(r.lessonIds).toEqual(["fromX"]);
+      expect(r.lessonScores?.[0]?.id).toBe("fromX");
+      expect(r.lessonScores?.[0]?.score).toBeGreaterThan(0);
       const ev = listEvents(ledger, "night-1").find((e) => e.type === "memory_retrieved");
       expect((ev?.detail as { lessonIds: string[] }).lessonIds).toEqual(["fromX"]);
     });
@@ -198,6 +285,7 @@ describe("ledger and distill", () => {
       const r = await runMemoryStep(ctx("other"), input(false));
       expect(r.lessonIds).toBeUndefined();
       expect(r.withheldLessonIds?.sort()).toEqual(["fromOrig", "fromX"]);
+      expect(r.withheldLessonScores).toHaveLength(2);
     });
   });
 });

@@ -226,3 +226,9 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
 export function readCalls(file: string): number {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0;
 }
+
+/** An `--until` time (IST HH:MM) six hours after the harness clock, so a test never depends on the wall clock. */
+export function untilLater(nowMs: () => number): string {
+  const later = new Date(nowMs() + 6 * 3_600_000 + 330 * 60_000);
+  return `${String(later.getUTCHours()).padStart(2, "0")}:${String(later.getUTCMinutes()).padStart(2, "0")}`;
+}

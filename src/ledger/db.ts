@@ -101,6 +101,7 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   }
   if (!itemColumns.includes("plan_rank")) db.exec("ALTER TABLE items ADD COLUMN plan_rank INTEGER");
   migrateOutcomes(db);
+  if (!tableColumns(db, "lessons").includes("match_text")) db.exec("ALTER TABLE lessons ADD COLUMN match_text TEXT");
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
@@ -365,6 +366,21 @@ export function listMemoryOutcomes(ledger: Ledger): MemoryOutcome[] {
   return rows.map(toMemoryOutcome);
 }
 
+export interface DistillOutcome extends MemoryOutcome {
+  benchOf: string | null;
+}
+
+/** Outcomes with a stored diff, including benchmark copies, oldest first. */
+export function listDistillOutcomes(ledger: Ledger): DistillOutcome[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT o.*, i.bench_of AS bench_of FROM outcomes o LEFT JOIN items i ON i.id = o.item_id
+       WHERE o.diff IS NOT NULL ORDER BY o.rowid`,
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map((r) => ({ ...toMemoryOutcome(r), benchOf: r.bench_of as string | null }));
+}
+
 /** One outcome with a stored diff, or undefined. */
 export function getMemoryOutcome(ledger: Ledger, itemId: string, attempt: number): MemoryOutcome | undefined {
   const row = ledger.db
@@ -385,6 +401,7 @@ export interface Lesson {
   createdUtc: string | null;
   statusUtc: string | null;
   statusNote: string | null;
+  matchText: string | null;
 }
 
 export interface NewLesson {
@@ -393,6 +410,7 @@ export interface NewLesson {
   reasonCode: string;
   text: string;
   sourceItemIds: string[];
+  matchText?: string | null;
 }
 
 function toLesson(r: Record<string, unknown>): Lesson {
@@ -406,6 +424,7 @@ function toLesson(r: Record<string, unknown>): Lesson {
     createdUtc: r.created_utc as string | null,
     statusUtc: r.status_utc as string | null,
     statusNote: r.status_note as string | null,
+    matchText: (r.match_text as string | null | undefined) ?? null,
   };
 }
 
@@ -415,10 +434,19 @@ export function insertLesson(ledger: Ledger, lesson: NewLesson): boolean {
   const res = ledger.db
     .prepare(
       `INSERT OR IGNORE INTO lessons
-         (id, rule_key, reason_code, text, source_item_ids, status, created_utc, status_utc)
-       VALUES (?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+         (id, rule_key, reason_code, text, source_item_ids, status, created_utc, status_utc, match_text)
+       VALUES (?, ?, ?, ?, ?, 'candidate', ?, ?, ?)`,
     )
-    .run(lesson.id, lesson.ruleKey, lesson.reasonCode, lesson.text, JSON.stringify(lesson.sourceItemIds), now, now);
+    .run(
+      lesson.id,
+      lesson.ruleKey,
+      lesson.reasonCode,
+      lesson.text,
+      JSON.stringify(lesson.sourceItemIds),
+      now,
+      now,
+      lesson.matchText ?? null,
+    );
   return res.changes > 0;
 }
 
