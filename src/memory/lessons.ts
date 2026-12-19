@@ -66,12 +66,14 @@ export function groupRejections(rows: readonly MemoryOutcome[]): RejectionGroup[
   return [...groups.values()];
 }
 
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 export function sourceIdsOf(group: RejectionGroup): string[] {
-  return [...new Set(group.rows.map((r) => r.itemId))].sort();
+  return [...new Set(group.rows.map((r) => r.itemId))].sort(byCodeUnit);
 }
 
 export function lessonId(ruleKey: string, reasonCode: string, sourceItemIds: readonly string[]): string {
-  const ids = [...new Set(sourceItemIds)].sort();
+  const ids = [...new Set(sourceItemIds)].sort(byCodeUnit);
   return createHash("sha256").update(JSON.stringify([ruleKey, reasonCode, ids])).digest("hex").slice(0, 16);
 }
 

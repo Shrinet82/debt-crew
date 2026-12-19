@@ -55,6 +55,7 @@ describe("pure helpers", () => {
     expect(lessonId("S1", "R", ["b", "a"])).toBe(lessonId("S1", "R", ["a", "b", "a"]));
     expect(lessonId("S1", "R", ["a"])).not.toBe(lessonId("S2", "R", ["a"]));
     expect(lessonId("S1", "R", ["a"])).toHaveLength(16);
+    expect(lessonId("S1", "R", ["b", "B", "a", "10", "9"])).toBe(lessonId("S1", "R", ["9", "10", "a", "B", "b"]));
   });
   it("builds a capped prompt with changed lines only", () => {
     const rows = Array.from({ length: 7 }, (_, i) => out({ itemId: `i${i}`, diff: `+${"x".repeat(5000)}`, detailError: "e".repeat(5000) }));
