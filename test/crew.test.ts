@@ -74,6 +74,22 @@ describe("one item through the pipeline", () => {
     expect(h.remoteBranchSha(BRANCH)).toBeNull();
   }, T);
 
+  it("keeps the messages of new issues, leaving out the original issue", async () => {
+    const h = makeHarness({
+      prIssues: [
+        { ...originalIssue, key: "N1", rule: "javascript:S2", line: 40, message: "fresh" },
+        { ...originalIssue, key: "N2", line: 6 },
+      ],
+    });
+    await h.run();
+    const result = h.withLedger((l) => getStep(l, { itemId: ITEM_ID, attempt: 1, step: "sonar_checked" })?.result);
+    expect(result).toMatchObject({
+      newSonarIssues: 1,
+      targetIssuesPresent: 1,
+      newIssues: [{ rule: "javascript:S2", message: "fresh", line: 40 }],
+    });
+  }, T);
+
   it("rejects when the target issue is still present within 3 lines", async () => {
     const h = makeHarness({ prIssues: [{ ...originalIssue, key: "N2", line: 7 }] });
     await h.run();

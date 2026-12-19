@@ -28,7 +28,7 @@ import {
   type Ledger,
 } from "../src/ledger/db.js";
 import { formatGate, gateNote, runLessonGate } from "../src/memory/gate.js";
-import { git, makeHarness, originalIssue, FILE, RULE, type Harness } from "./fakes/crew-harness.js";
+import { git, makeHarness, originalIssue, untilLater, FILE, RULE, type Harness } from "./fakes/crew-harness.js";
 
 beforeAll(() => {
   process.env.GIT_AUTHOR_NAME = "t";
@@ -196,7 +196,7 @@ const realisticTirion: typeof runTirion = async (opts) => {
 
 function bench(h: Harness, args: string[]) {
   return runBench({
-    argv: ["--config", h.configPath, "--until", "23:30", ...args],
+    argv: ["--config", h.configPath, "--until", untilLater(h.crew.nowMs as () => number), ...args],
     env: h.env,
     repoRoot: h.repoRoot,
     clients: { github: h.github, sonar: benchSonar(h) },
@@ -217,7 +217,7 @@ describe("runBench with a named set", () => {
         insertItem(l, { id, runId: "night-seed", ruleKey: RULE, file: FILE, issueKeys: ["K1"], baseSha: sha, severity: "MAJOR" });
       }
       writeOutcome(l, { itemId: "b", attempt: 1, verdict: "REJECT", reasonCode: "TEST_FAIL" });
-      insertLesson(l, { id: "L1", ruleKey: RULE, reasonCode: "TEST_FAIL", text: "Do not x; instead y.", sourceItemIds: ["zz"] });
+      insertLesson(l, { id: "L1", ruleKey: RULE, reasonCode: "TEST_FAIL", text: "Do not x; instead y.", sourceItemIds: ["zz"], matchText: `${RULE} ${FILE}` });
       reserveBenchmark(l, RULE, 1);
       expect(reserveFromRejected(l, "hard").ids).toEqual(["b"]);
     });

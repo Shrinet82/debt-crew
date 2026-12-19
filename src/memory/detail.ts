@@ -8,12 +8,16 @@ export const DIFF_MAX_CHARS = 6000;
 export const CONTEXT_MAX_CHARS = 3000;
 const ERROR_MAX_CHARS = 300;
 
-export function scrubError(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  const cleaned = redact(text)
+/** Removes secrets from free text without shortening it. */
+export function scrubText(text: string): string {
+  return redact(text)
     .replace(/(:\/\/)[^@\s/]+@/g, "$1[redacted]@")
     .replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted]");
-  return cut(cleaned, ERROR_MAX_CHARS);
+}
+
+export function scrubError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return cut(scrubText(text), ERROR_MAX_CHARS);
 }
 
 async function guarded<T>(label: string, errors: string[], read: () => Promise<T> | T): Promise<T | null> {

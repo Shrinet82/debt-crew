@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config.js";
+import { createSonarClient } from "../clients/sonar.js";
 import { closeLedger, openLedger } from "../ledger/db.js";
 import { distillLessons, lessonsRunId } from "../memory/lessons.js";
 import { createLessonAsk } from "../memory/lessons-model.js";
@@ -18,6 +19,7 @@ async function main(): Promise<number> {
       modelId: config.models.agent,
       prices: config.models.prices,
       runId: lessonsRunId(),
+      ...(config.env.sonarToken ? { sonar: createSonarClient({ token: config.env.sonarToken }), projectKey: config.sonar.targetProjectKey } : {}),
     });
     for (const l of lines) process.stdout.write(`${l.id} ${l.ruleKey} ${l.reasonCode}: ${l.text}\n`);
     process.stdout.write(`distilled ${lines.length} lesson(s)\n`);

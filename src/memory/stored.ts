@@ -10,7 +10,14 @@ export interface StoredMemory {
   withMemory: boolean;
   withheld?: RetrievedExample[];
   lessonIds?: string[];
+  lessonScores?: LessonScore[];
   withheldLessonIds?: string[];
+  withheldLessonScores?: LessonScore[];
+}
+
+export interface LessonScore {
+  id: string;
+  score: number;
 }
 
 export interface MemoryStepInput {
@@ -40,18 +47,27 @@ export async function runMemoryStep(ctx: StepContext, input: MemoryStepInput): P
             excludeItemIds: benchOf === null ? [] : [benchOf],
           })
         : [];
-      const lessonIds = selectLessons(listLessons(ctx.ledger), {
+      const chosen = selectLessons(listLessons(ctx.ledger), {
         ruleKey: input.ruleKey,
         itemId: ctx.itemId,
         benchOf,
         mode: input.lessonsMode ?? "off",
-      }).map((l) => l.id);
+        issueMessages: input.issueMessages,
+        file: input.file,
+        context: input.context,
+      });
+      const lessonIds = chosen.map((l) => l.id);
+      const lessonScores = chosen.map((l) => ({ id: l.id, score: l.score }));
       const stored: StoredMemory = {
         snapshot: input.memoryIndex?.snapshot ?? "",
         examples: input.withMemory ? retrieved : [],
         withMemory: input.withMemory,
         ...(input.withMemory ? {} : { withheld: retrieved }),
-        ...(lessonIds.length === 0 ? {} : input.withMemory ? { lessonIds } : { withheldLessonIds: lessonIds }),
+        ...(lessonIds.length === 0
+          ? {}
+          : input.withMemory
+            ? { lessonIds, lessonScores }
+            : { withheldLessonIds: lessonIds, withheldLessonScores: lessonScores }),
       };
       recordEvent(ctx.ledger, {
         runId: ctx.runId,

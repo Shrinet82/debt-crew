@@ -85,6 +85,8 @@ const FIXER_STOPPED_TEXT =
 
 const fail = (reasonCode: string): StepOutput => ({ result: { ok: false, reasonCode } });
 
+const MAX_STORED_NEW_ISSUES = 10;
+
 function storedIssues(ctx: StepContext): StoredIssue[] {
   const raw = asRecord(ctx.prior("claimed")).issues;
   if (!Array.isArray(raw)) return [];
@@ -415,12 +417,15 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     }
     const gate = await env.sonar.pullRequestGate(projectKey, number);
     const found = await env.sonar.pullRequestNewIssues(projectKey, number);
-    const target = countTargetIssues(storedIssues(ctx), found);
+    const originals = storedIssues(ctx);
+    const target = countTargetIssues(originals, found);
+    const fresh = found.filter((i) => countTargetIssues(originals, [i]) === 0);
     return {
       result: {
         ok: true,
         timedOut: false,
         newSonarIssues: found.length - target,
+        newIssues: fresh.slice(0, MAX_STORED_NEW_ISSUES).map((i) => ({ rule: i.rule, message: i.message, line: i.line })),
         gateStatus: gate === "OK" ? "OK" : "ERROR",
         targetIssuesPresent: target,
       },
