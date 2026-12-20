@@ -1,0 +1,213 @@
+/**
+ * Read-only dashboard over the ledger: HTML pages and a JSON API with the same data.
+ *
+ * JSON API (GET or HEAD; every response is `application/json`, times are ISO UTC strings):
+ * - `GET /api`: this list of routes.
+ * - `GET /api/overview[?bench=1]`: `Overview` from `./data.ts`. Run counts (live, bench), items tried, kept
+ *   and rejected, first-try and final kept rates, items that needed a repair, kept fixes with PRs,
+ *   rejection reasons and kept/rejected per night. Live (night) runs only unless `bench=1`.
+ * - `GET /api/now`: `NowPanel`. Whether the crew looks alive, the run still going with its current item,
+ *   attempt and step, and the last 50 events, newest first.
+ * - `GET /api/runs`: `RunRow[]`. Every run, newest first, with tried, kept, rejected and repair counts.
+ * - `GET /api/runs/<runId>`: `RunDetail`. One run and its items with final verdict, reason and PR.
+ * - `GET /api/items/<itemId>`: `ItemDetail`. One item, its bench copies, per attempt its steps, diff and
+ *   lessons shown, its closeout and its events.
+ * - `GET /api/bench`: `BenchEntry[]`. Every benchmark label with its kind and summary.
+ * - `GET /api/touch[?bench=1]`: `TouchPoints`. Tried, kept, rejected and lines changed per file,
+ *   directory and Sonar rule.
+ *
+ * Unknown routes answer 404 with `{ "error": ... }`, methods other than GET and HEAD answer 405.
+ * The ledger connection must be read-only; the server never writes.
+ */
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Ledger } from "../ledger/db.js";
+import {
+  buildNow,
+  buildOverview,
+  buildTouchPoints,
+  getItemDetail,
+  getRunDetail,
+  listBenchmarks,
+  listRuns,
+  navTargets,
+  type Scope,
+} from "./data.js";
+import { layout, type PageParts } from "./html.js";
+import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage } from "./pages.js";
+
+export interface DashboardContext {
+  ledger: Ledger;
+  /** owner/name of the target repo for PR links, or null to show bare PR numbers. */
+  repo: string | null;
+}
+
+type Get<T> = (ctx: DashboardContext, query: URLSearchParams, id: string) => T | null;
+
+export interface ApiRoute {
+  path: string;
+  doc: string;
+  get: Get<unknown>;
+}
+
+interface PageRoute {
+  path: string;
+  render: Get<PageParts>;
+}
+
+const scopeOf = (q: URLSearchParams): Scope => (q.get("bench") === "1" ? "all" : "live");
+
+export const API_ROUTES: readonly ApiRoute[] = [
+  { path: "/api/overview", doc: "Totals, rates, kept fixes and rejection reasons; ?bench=1 includes bench runs.", get: (c, q) => buildOverview(c.ledger, c.repo, scopeOf(q)) },
+  { path: "/api/now", doc: "Liveness, the run still going, its current work and the last 50 events.", get: (c) => buildNow(c.ledger) },
+  { path: "/api/runs", doc: "Every run, newest first, with item counts.", get: (c) => listRuns(c.ledger) },
+  { path: "/api/runs/:id", doc: "One run and its items.", get: (c, _q, id) => getRunDetail(c.ledger, id, c.repo) },
+  { path: "/api/items/:id", doc: "One item with its attempts, steps, diffs, lessons and events.", get: (c, _q, id) => getItemDetail(c.ledger, id, c.repo) },
+  { path: "/api/bench", doc: "Every benchmark label with its summary.", get: (c) => listBenchmarks(c.ledger) },
+  { path: "/api/touch", doc: "Touch points per file, directory and rule; ?bench=1 includes bench runs.", get: (c, q) => buildTouchPoints(c.ledger, scopeOf(q)) },
+];
+
+const PAGE_ROUTES: readonly PageRoute[] = [
+  {
+    path: "/",
+    render: (c, q) => homePage(buildOverview(c.ledger, c.repo, scopeOf(q)), buildNow(c.ledger), buildTouchPoints(c.ledger, scopeOf(q))),
+  },
+  { path: "/runs", render: (c) => runsPage(listRuns(c.ledger)) },
+  { path: "/runs/:id", render: (c, _q, id) => nullable(getRunDetail(c.ledger, id, c.repo), runPage) },
+  { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
+  { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
+  { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q))) },
+];
+
+const nullable = <T, R>(v: T | null, f: (v: T) => R): R | null => (v === null ? null : f(v));
+
+/**
+ * The id a path matches a route pattern with ("" for a route without one), or null when it does not
+ * match. `:id` matches one non-empty, percent-decoded path segment.
+ */
+export function matchRoute(pattern: string, path: string): string | null {
+  const want = pattern.split("/");
+  const got = path.split("/");
+  if (want.length !== got.length) return null;
+  let id = "";
+  for (let i = 0; i < want.length; i++) {
+    if (want[i] === ":id") {
+      try {
+        id = decodeURIComponent(got[i] ?? "");
+      } catch {
+        return null;
+      }
+      if (id === "") return null;
+    } else if (want[i] !== got[i]) return null;
+  }
+  return id;
+}
+
+const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]", "::1"];
+
+/** True for a Host header naming a loopback host, with or without a port; guards against DNS rebinding. */
+export function isLoopbackHostHeader(header: string | undefined): boolean {
+  if (header === undefined) return false;
+  const host = header.startsWith("[") ? header.slice(0, header.indexOf("]") + 1) : header.replace(/:\d+$/, "");
+  return LOOPBACK_HOSTS.includes(host.toLowerCase());
+}
+
+const BASE_HEADERS: Readonly<Record<string, string>> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "cache-control": "no-store",
+};
+
+const JSON_CSP = "default-src 'none'; frame-ancestors 'none'";
+
+export function pageCsp(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    `style-src 'nonce-${nonce}'`,
+    "img-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+function send(req: IncomingMessage, res: ServerResponse, status: number, type: string, csp: string, body: string, extra: Record<string, string> = {}): void {
+  res.writeHead(status, {
+    ...BASE_HEADERS,
+    "content-security-policy": csp,
+    "content-type": type,
+    "content-length": String(Buffer.byteLength(body)),
+    ...extra,
+  });
+  res.end(req.method === "HEAD" ? undefined : body);
+}
+
+const sendJson = (req: IncomingMessage, res: ServerResponse, status: number, data: unknown, extra?: Record<string, string>): void =>
+  send(req, res, status, "application/json; charset=utf-8", JSON_CSP, JSON.stringify(data), extra);
+
+function sendPage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, status: number, page: PageParts): void {
+  const nonce = randomBytes(16).toString("base64");
+  const text = layout(page, navTargets(ctx.ledger), buildNow(ctx.ledger).alive, nonce);
+  send(req, res, status, "text/html; charset=utf-8", pageCsp(nonce), text);
+}
+
+function normalizePath(pathname: string): string {
+  const trimmed = pathname.replace(/\/+$/, "");
+  return trimmed === "" ? "/" : trimmed;
+}
+
+function findRoute<R extends { path: string }>(routes: readonly R[], path: string): { route: R; id: string } | null {
+  for (const route of routes) {
+    const id = matchRoute(route.path, path);
+    if (id !== null) return { route, id };
+  }
+  return null;
+}
+
+function handleApi(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, path: string, query: URLSearchParams): void {
+  if (path === "/api") {
+    sendJson(req, res, 200, { routes: API_ROUTES.map((r) => ({ path: r.path, doc: r.doc })) });
+    return;
+  }
+  const found = findRoute(API_ROUTES, path);
+  const data = found === null ? null : found.route.get(ctx, query, found.id);
+  if (data === null) sendJson(req, res, 404, { error: `not found: ${path}` });
+  else sendJson(req, res, 200, data);
+}
+
+function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, path: string, query: URLSearchParams): void {
+  const found = findRoute(PAGE_ROUTES, path);
+  const page = found === null ? null : found.route.render(ctx, query, found.id);
+  if (page === null) sendPage(req, res, ctx, 404, notFoundPage(`Nothing at ${path}.`));
+  else sendPage(req, res, ctx, 200, page);
+}
+
+/** Handles one request; exported for tests. */
+export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void = () => {}): void {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    sendJson(req, res, 405, { error: "method not allowed" }, { allow: "GET, HEAD" });
+    return;
+  }
+  if (!isLoopbackHostHeader(req.headers.host)) {
+    sendJson(req, res, 403, { error: "host not allowed" });
+    return;
+  }
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const path = normalizePath(url.pathname);
+  try {
+    if (path === "/api" || path.startsWith("/api/")) handleApi(req, res, ctx, path, url.searchParams);
+    else handlePage(req, res, ctx, path, url.searchParams);
+  } catch (e) {
+    log(`dashboard: ${req.method} ${path} failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (!res.headersSent) sendJson(req, res, 500, { error: "internal error" });
+    else res.end();
+  }
+}
+
+export function createDashboardServer(ctx: DashboardContext, log?: (line: string) => void): Server {
+  return createServer((req, res) => handleRequest(ctx, req, res, log));
+}

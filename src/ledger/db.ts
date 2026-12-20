@@ -809,6 +809,132 @@ export function closedInRun(ledger: Ledger, runId: string): string[] {
   return rows.map((r) => r.item_id);
 }
 
+/**
+ * The run that worked an outcome's attempt: the outcome's own run_id, else the run of that attempt's
+ * latest item event, else the item's scout run (outcomes written without a run).
+ */
+const OUTCOME_RUN_SQL = `COALESCE(o.run_id,
+  (SELECT e.run_id FROM events e
+   WHERE e.item_id = o.item_id AND e.attempt = o.attempt AND e.run_id IS NOT NULL ORDER BY e.id DESC LIMIT 1),
+  i.run_id)`;
+
+/** Every piece of item work, one row per outcome and per item event, with the run that did it. */
+const ITEM_WORK_SQL = `
+  SELECT o.item_id AS itemId, o.attempt AS attempt, ${OUTCOME_RUN_SQL} AS runId, o.created_utc AS tsUtc, i.rowid AS itemRow
+  FROM outcomes o JOIN items i ON i.id = o.item_id
+  UNION ALL
+  SELECT e.item_id, e.attempt, e.run_id, e.ts_utc, i.rowid
+  FROM events e JOIN items i ON i.id = e.item_id
+  WHERE e.run_id IS NOT NULL`;
+
+export interface WorkedItem {
+  itemId: string;
+  runId: string;
+}
+
+const runParams = (runId: string | undefined): string[] => (runId === undefined ? [] : [runId]);
+
+/**
+ * Each (item, run) pair where the run worked the item, by an outcome or an item event; first touched
+ * first. Not the scout run: `items.run_id` only says which run found the item.
+ */
+export function listWorkedItems(ledger: Ledger, runId?: string): WorkedItem[] {
+  return ledger.db
+    .prepare(
+      `SELECT w.itemId AS itemId, w.runId AS runId FROM (${ITEM_WORK_SQL}) w
+       ${runId === undefined ? "" : "WHERE w.runId = ?"}
+       GROUP BY w.itemId, w.runId ORDER BY COALESCE(MIN(w.tsUtc), ''), MIN(w.itemRow)`,
+    )
+    .all(...runParams(runId)) as WorkedItem[];
+}
+
+/** Ids of the items the run worked on, first touched first. */
+export function itemsWorkedInRun(ledger: Ledger, runId: string): string[] {
+  return listWorkedItems(ledger, runId).map((w) => w.itemId);
+}
+
+/** Attempts (1 and up) the run worked on: those with an outcome or an item event in it. */
+export function attemptsWorkedInRun(ledger: Ledger, runId: string): AttemptRef[] {
+  return ledger.db
+    .prepare(
+      `SELECT w.itemId AS itemId, w.attempt AS attempt FROM (${ITEM_WORK_SQL}) w
+       WHERE w.runId = ? AND w.attempt >= 1 GROUP BY w.itemId, w.attempt ORDER BY MIN(w.itemRow), w.attempt`,
+    )
+    .all(runId) as AttemptRef[];
+}
+
+export interface AttemptResult {
+  itemId: string;
+  attempt: number;
+  /** The run that worked this attempt. */
+  runId: string;
+  verdict: string;
+  reasonCode: string | null;
+  prNumber: number | null;
+  linesChanged: number | null;
+}
+
+/** Outcomes of attempts 1 and up with the run that worked each, by item then attempt; only one run's when given. */
+export function listAttemptResults(ledger: Ledger, runId?: string): AttemptResult[] {
+  return ledger.db
+    .prepare(
+      `SELECT itemId, attempt, runId, verdict, reasonCode, prNumber, linesChanged FROM (
+         SELECT o.item_id AS itemId, o.attempt AS attempt, ${OUTCOME_RUN_SQL} AS runId, o.verdict AS verdict,
+           o.reason_code AS reasonCode, o.pr_number AS prNumber, o.lines_changed AS linesChanged, i.rowid AS itemRow
+         FROM outcomes o JOIN items i ON i.id = o.item_id WHERE o.attempt >= 1)
+       ${runId === undefined ? "" : "WHERE runId = ?"} ORDER BY itemRow, attempt`,
+    )
+    .all(...runParams(runId)) as AttemptResult[];
+}
+
+/** `listAttemptResults` per item id, attempts in order. */
+export function attemptResultsByItem(ledger: Ledger, runId?: string): Map<string, AttemptResult[]> {
+  const out = new Map<string, AttemptResult[]>();
+  for (const a of listAttemptResults(ledger, runId)) {
+    const list = out.get(a.itemId);
+    if (list) list.push(a);
+    else out.set(a.itemId, [a]);
+  }
+  return out;
+}
+
+export interface RunActivity {
+  lastId: number;
+  lastEventUtc: string;
+  /** A process_started was recorded. */
+  started: boolean;
+  /** The latest process start was followed by a process_exited (or there was no start). */
+  exited: boolean;
+  exitUtc: string | null;
+}
+
+/** Per run with events: its last event, and whether its latest process start was followed by an exit. */
+export function listRunActivity(ledger: Ledger, runId?: string): Map<string, RunActivity> {
+  const rows = ledger.db
+    .prepare(
+      `SELECT run_id AS runId, MAX(id) AS lastId, MAX(ts_utc) AS lastEventUtc,
+         MAX(CASE WHEN type = 'process_started' THEN id END) AS startId,
+         MAX(CASE WHEN type = 'process_exited' THEN id END) AS exitId,
+         MAX(CASE WHEN type = 'process_exited' THEN ts_utc END) AS exitUtc
+       FROM events WHERE ${runId === undefined ? "run_id IS NOT NULL" : "run_id = ?"} GROUP BY run_id`,
+    )
+    .all(...runParams(runId)) as {
+    runId: string;
+    lastId: number;
+    lastEventUtc: string;
+    startId: number | null;
+    exitId: number | null;
+    exitUtc: string | null;
+  }[];
+  return new Map(
+    rows.map((r) => {
+      const exited = r.exitId !== null && (r.startId === null || r.exitId > r.startId);
+      const activity = { lastId: r.lastId, lastEventUtc: r.lastEventUtc, started: r.startId !== null, exited, exitUtc: exited ? r.exitUtc : null };
+      return [r.runId, activity];
+    }),
+  );
+}
+
 export function countQueued(ledger: Ledger): number {
   const row = ledger.db.prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'queued' AND bench_of IS NULL AND id NOT IN (SELECT item_id FROM benchmark_items)").get() as {
     n: number;
