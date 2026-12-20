@@ -74,6 +74,11 @@ export async function worktreeAdd(repoDir: string, path: string, sha: string): P
   await git(repoDir, ["worktree", "add", "--detach", resolve(path), sha]);
 }
 
+/** True when `sha` names a commit the repository has. */
+export async function commitExists(repoDir: string, sha: string): Promise<boolean> {
+  return (await run(repoDir, ["cat-file", "-e", `${sha}^{commit}`])).code === 0;
+}
+
 export async function worktreeRemove(repoDir: string, path: string): Promise<void> {
   if (await isWorktree(repoDir, path)) {
     await git(repoDir, ["worktree", "remove", "--force", resolve(path)]);

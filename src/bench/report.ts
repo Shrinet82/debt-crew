@@ -1,4 +1,12 @@
-import { copyId, benchRunId, readBenchConfig, readBenchRepair, type Arm } from "./bench.js";
+import {
+  copyId,
+  benchRunId,
+  readBenchConfig,
+  readBenchKind,
+  readBenchRepair,
+  REPAIR_KIND,
+  type Arm,
+} from "./bench.js";
 import { totalTokens } from "../crew/pure.js";
 import { listSetItems, type Ledger } from "../ledger/db.js";
 import {
@@ -138,7 +146,9 @@ export function listBenchLabels(ledger: Ledger): string[] {
   const rows = ledger.db
     .prepare("SELECT run_id FROM runs WHERE run_id LIKE 'test-bench-%' ORDER BY started_utc, rowid")
     .all() as { run_id: string }[];
-  return rows.map((r) => r.run_id.slice("test-bench-".length));
+  return rows
+    .map((r) => r.run_id.slice("test-bench-".length))
+    .filter((label) => readBenchKind(ledger, label) !== REPAIR_KIND);
 }
 
 const fmt = (v: number | null, digits = 2): string => (v === null ? "n/a" : v.toFixed(digits));

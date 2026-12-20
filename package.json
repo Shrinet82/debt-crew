@@ -14,6 +14,7 @@
     "bench:reserve": "node dist/cli/bench-reserve.js",
     "bench": "node dist/cli/bench.js",
     "bench:report": "node dist/cli/bench-report.js",
+    "bench:repair": "node dist/cli/bench-repair.js",
     "bench:compare": "node dist/cli/bench-compare.js",
     "memory:import": "node dist/cli/memory-import.js",
     "lessons:distill": "node dist/cli/lessons-distill.js",

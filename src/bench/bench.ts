@@ -97,6 +97,26 @@ export function readBenchRepair(ledger: Ledger, label: string): number | null {
   return typeof d.repair === "number" ? d.repair : null;
 }
 
+/** Kind of a repair replay run in its `bench_config` event. */
+export const REPAIR_KIND = "repair";
+
+/** The detail of the first `bench_config` event of a label's run, or null when there is none. */
+export function readBenchConfigDetail(ledger: Ledger, label: string): Record<string, unknown> | null {
+  const row = ledger.db
+    .prepare("SELECT detail FROM events WHERE run_id = ? AND type = 'bench_config' ORDER BY id LIMIT 1")
+    .get(benchRunId(label)) as { detail: string | null } | undefined;
+  if (!row || row.detail === null) return null;
+  const d = JSON.parse(row.detail) as unknown;
+  return typeof d === "object" && d !== null && !Array.isArray(d) ? (d as Record<string, unknown>) : null;
+}
+
+/** "repair" for a repair replay run, "pairs" for a with/without run, null when the label has no run config. */
+export function readBenchKind(ledger: Ledger, label: string): string | null {
+  const d = readBenchConfigDetail(ledger, label);
+  if (d === null) return null;
+  return d.kind === REPAIR_KIND ? REPAIR_KIND : "pairs";
+}
+
 /** Set and lessons mode stored at the start of a label's run; old runs read as set main. */
 export function readBenchConfig(ledger: Ledger, label: string): BenchConfig {
   const row = ledger.db
@@ -191,6 +211,11 @@ export async function runBench(options: NightOptions): Promise<number> {
   });
   if (runHasExited(ledger, runId)) {
     out(`label ${label} already has a run\n`);
+    closeLedger(ledger);
+    return EXIT_CONFIG;
+  }
+  if (readBenchKind(ledger, label) === REPAIR_KIND) {
+    out(`label ${label} is a repair replay run\n`);
     closeLedger(ledger);
     return EXIT_CONFIG;
   }
