@@ -348,6 +348,26 @@ export function getRunDetail(ledger: Ledger, runId: string, repo: string | null)
   };
 }
 
+export interface ItemTiming {
+  /** When the first step of the item's attempts up to its last one in the run started. */
+  startedUtc: string | null;
+  /** When its last attempt in the run was decided (its outcome written); null when not decided. */
+  decidedUtc: string | null;
+}
+
+/** Start and decision times of a run's items (`RunDetail.items`), by item id. */
+export function itemTimings(ledger: Ledger, items: readonly { id: string; attempts: number }[]): Map<string, ItemTiming> {
+  const started = ledger.db.prepare("SELECT MIN(first_started_utc) AS t FROM steps WHERE item_id = ? AND attempt BETWEEN 1 AND ?");
+  const decided = ledger.db.prepare("SELECT created_utc AS t FROM outcomes WHERE item_id = ? AND attempt = ?");
+  const at = (row: unknown): string | null => (row as { t: string | null } | undefined)?.t ?? null;
+  return new Map(
+    items.map((i) => [
+      i.id,
+      { startedUtc: at(started.get(i.id, Math.max(i.attempts, 1))), decidedUtc: i.attempts === 0 ? null : at(decided.get(i.id, i.attempts)) },
+    ]),
+  );
+}
+
 export interface NightBar {
   runId: string;
   startedUtc: string;

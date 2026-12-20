@@ -1,4 +1,9 @@
+import { SHELL_SCRIPT } from "./client.js";
 import type { NavTargets } from "./data.js";
+import { iconSvg, LOGO_SVG, type IconName } from "./icons.js";
+import { BODY_FONT_PX, STYLE } from "./styles.js";
+
+export { BODY_FONT_PX };
 
 /** HTML that is already escaped. Everything else put into `html` is escaped. */
 export class SafeHtml {
@@ -30,40 +35,70 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): SafeH
   return new SafeHtml(out);
 }
 
+/** An attribute when `on`, else nothing; the value is escaped. */
+export const attr = (name: string, value: string | number | null | undefined): SafeHtml =>
+  value === null || value === undefined ? html`` : new SafeHtml(` ${name}="${esc(String(value))}"`);
+
 export const pct = (v: number | null | undefined, digits = 1): string =>
   v === null || v === undefined ? "n/a" : `${(v * 100).toFixed(digits)}%`;
 
 export const fixed = (v: number | null | undefined, digits = 2): string =>
   v === null || v === undefined ? "n/a" : v.toFixed(digits);
 
+/** An ISO time as `YYYY-MM-DD HH:MM:SS`. */
+export const shortTime = (iso: string): string => iso.replace("T", " ").replace(/\.\d+Z?$|Z$/, "");
+
+const DASH = html`<span class="muted">–</span>`;
+
 /** An ISO time as `YYYY-MM-DD HH:MM:SS` UTC, with the full value as a tooltip. */
 export function time(iso: string | null | undefined): SafeHtml {
-  if (!iso) return html`<span class="muted">–</span>`;
-  const short = iso.replace("T", " ").replace(/\.\d+Z?$|Z$/, "");
-  return html`<time datetime="${iso}" title="${iso}">${short}</time>`;
+  if (!iso) return DASH;
+  return html`<time datetime="${iso}" title="${iso}">${shortTime(iso)}</time>`;
+}
+
+/** An ISO time as the time of day `HH:MM:SS`, with the full value as a tooltip. */
+export function clock(iso: string): SafeHtml {
+  return html`<time datetime="${iso}" title="${iso}">${shortTime(iso).slice(11)}</time>`;
 }
 
 export const link = (href: string, text: unknown): SafeHtml => html`<a href="${href}">${text}</a>`;
+
+/** A link to a run or an item, its id set in mono. */
+export const idLink = (href: string, id: string): SafeHtml => html`<a class="mono" href="${href}">${id}</a>`;
 
 export const itemHref = (id: string): string => `/items/${encodeURIComponent(id)}`;
 export const runHref = (id: string): string => `/runs/${encodeURIComponent(id)}`;
 export const askHref = (question: string): string => `/ask?q=${encodeURIComponent(question)}`;
 
 export function prLink(prNumber: number | null, url: string | null): SafeHtml {
-  if (prNumber === null) return html`<span class="muted">–</span>`;
+  if (prNumber === null) return DASH;
   return url === null ? html`#${prNumber}` : html`<a href="${url}" rel="noreferrer">#${prNumber}</a>`;
 }
+
+export const icon = (name: IconName): SafeHtml => new SafeHtml(iconSvg(name));
 
 export type Tone = "kept" | "rejected" | "repaired" | "muted";
 
 export const badge = (tone: Tone, text: string): SafeHtml => html`<span class="badge ${tone}">${text}</span>`;
 
-/** The final result of an item: kept, kept after a repair, rejected, or not tried yet. */
-export function verdictBadge(verdict: string | null, attempts: number): SafeHtml {
-  if (verdict === null) return badge("muted", attempts === 0 ? "not tried" : "pending");
-  if (verdict !== "KEEP") return badge("rejected", "rejected");
-  return attempts > 1 ? badge("repaired", "kept after repair") : badge("kept", "kept");
+/** The tone of a final result: kept, kept after a repair, rejected, or not decided. */
+export function verdictTone(verdict: string | null, attempts: number): Tone {
+  if (verdict === null) return "muted";
+  if (verdict !== "KEEP") return "rejected";
+  return attempts > 1 ? "repaired" : "kept";
 }
+
+const VERDICT_WORDS: Readonly<Record<Tone, string>> = { kept: "kept", repaired: "kept after repair", rejected: "rejected", muted: "pending" };
+
+/** The words for a final result, as the verdict chip shows them. */
+export function verdictWord(verdict: string | null, attempts: number): string {
+  if (verdict === null && attempts === 0) return "not tried";
+  return VERDICT_WORDS[verdictTone(verdict, attempts)];
+}
+
+/** The final result of an item: kept, kept after a repair, rejected, or not tried yet. */
+export const verdictBadge = (verdict: string | null, attempts: number): SafeHtml =>
+  badge(verdictTone(verdict, attempts), verdictWord(verdict, attempts));
 
 export interface Column<T> {
   head: string;
@@ -71,16 +106,32 @@ export interface Column<T> {
   num?: boolean;
 }
 
-export function table<T>(columns: readonly Column<T>[], rows: readonly T[], empty = "Nothing yet.", id?: string): SafeHtml {
-  const cls = (c: Column<T>): string | false => (c.num === true ? "num" : false);
-  return html`<div class="scroll"><table>
-<thead><tr>${columns.map((c) => html`<th class="${cls(c)}">${c.head}</th>`)}</tr></thead>
-<tbody${id === undefined ? "" : new SafeHtml(` id="${esc(id)}"`)}>${
-    rows.length === 0
-      ? html`<tr><td class="muted" colspan="${columns.length}">${empty}</td></tr>`
-      : rows.map((r) => html`<tr>${columns.map((c) => html`<td class="${cls(c)}">${c.cell(r)}</td>`)}</tr>`)
-  }</tbody></table></div>`;
+export interface Section<T> {
+  /** A quiet label row above the section's rows. */
+  label?: string;
+  rows: readonly T[];
 }
+
+const numClass = <T>(c: Column<T>): string | false => (c.num === true ? "num" : false);
+
+/** A table split into labelled sections, each its own body; one empty row when every section is empty. */
+export function sectionedTable<T>(columns: readonly Column<T>[], sections: readonly Section<T>[], empty = "Nothing yet.", id?: string): SafeHtml {
+  const filled = sections.filter((s) => s.rows.length > 0);
+  const bodies =
+    filled.length === 0
+      ? html`<tbody${attr("id", id)}><tr><td class="muted" colspan="${columns.length}">${empty}</td></tr></tbody>`
+      : filled.map(
+          (s, i) => html`<tbody class="stagger"${attr("id", i === 0 ? id : undefined)}>${
+            s.label === undefined ? "" : html`<tr class="section"><th colspan="${columns.length}" scope="colgroup">${s.label}</th></tr>`
+          }${s.rows.map((r) => html`<tr>${columns.map((c) => html`<td class="${numClass(c)}">${c.cell(r)}</td>`)}</tr>`)}</tbody>`,
+        );
+  return html`<div class="scroll"><table>
+<thead><tr>${columns.map((c) => html`<th class="${numClass(c)}">${c.head}</th>`)}</tr></thead>
+${bodies}</table></div>`;
+}
+
+export const table = <T>(columns: readonly Column<T>[], rows: readonly T[], empty = "Nothing yet.", id?: string): SafeHtml =>
+  sectionedTable(columns, [{ rows }], empty, id);
 
 export interface Segment {
   value: number;
@@ -94,8 +145,6 @@ export interface Bar {
   note?: string;
 }
 
-/** The body and table text size; chart text uses it too. */
-export const BODY_FONT_PX = 14;
 /** Charts are drawn at 1:1 (never scaled down), so their text renders at `BODY_FONT_PX`. */
 export const CHART_WIDTH = 560;
 const LABEL_WIDTH = 190;
@@ -105,16 +154,15 @@ const BAR_HEIGHT = 16;
 const BAR_TOP = 5;
 const TEXT_BASELINE = 18;
 const MAX_LABEL = 24;
-/** A chart box: the drawing plus padding and border. */
-const CHART_BOX = CHART_WIDTH + 28;
 
 const clip = (text: string): string => (text.length > MAX_LABEL ? `…${text.slice(-(MAX_LABEL - 1))}` : text);
 
+export const segmentTotal = (segments: readonly Segment[]): number => segments.reduce((s, x) => s + x.value, 0);
+
 /** A horizontal stacked bar chart as inline SVG; `max` defaults to the largest bar. */
 export function barChart(title: string, bars: readonly Bar[], max?: number): SafeHtml {
-  if (bars.length === 0) return html`<figure class="chart"><figcaption>${title}</figcaption><p class="muted">Nothing yet.</p></figure>`;
-  const total = (b: Bar): number => b.segments.reduce((s, x) => s + x.value, 0);
-  const top = Math.max(max ?? 0, ...bars.map(total), 1);
+  if (bars.length === 0) return html`<figure class="chart"><figcaption>${title}</figcaption><p class="empty">Nothing yet.</p></figure>`;
+  const top = Math.max(max ?? 0, ...bars.map((b) => segmentTotal(b.segments)), 1);
   const span = CHART_WIDTH - LABEL_WIDTH - NOTE_WIDTH;
   const height = bars.length * ROW_HEIGHT;
   const rows = bars.map((b, i) => {
@@ -124,17 +172,23 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
       .filter((s) => s.value > 0)
       .map((s) => {
         const w = Math.max(1, (s.value / top) * span);
-        const r = html`<rect class="${s.tone}" x="${x.toFixed(1)}" y="${y + BAR_TOP}" width="${w.toFixed(1)}" height="${BAR_HEIGHT}"><title>${b.label}: ${s.value}</title></rect>`;
+        const r = html`<rect class="${s.tone}" x="${x.toFixed(1)}" y="${y + BAR_TOP}" width="${w.toFixed(1)}" height="${BAR_HEIGHT}" rx="2"><title>${b.label}: ${s.value}</title></rect>`;
         x += w;
         return r;
       });
     const baseline = y + TEXT_BASELINE;
-    return html`<g><text class="label" x="${LABEL_WIDTH - 6}" y="${baseline}" text-anchor="end"><title>${b.label}</title>${clip(b.label)}</text>${rects}<text class="value" x="${x + 6}" y="${baseline}">${b.note ?? String(total(b))}</text></g>`;
+    return html`<g><text class="label" x="${LABEL_WIDTH - 8}" y="${baseline}" text-anchor="end"><title>${b.label}</title>${clip(b.label)}</text>${rects}<text class="value" x="${x + 8}" y="${baseline}">${b.note ?? String(segmentTotal(b.segments))}</text></g>`;
   });
   return html`<figure class="chart"><figcaption>${title}</figcaption><div class="scroll"><svg viewBox="0 0 ${CHART_WIDTH} ${height}" width="${CHART_WIDTH}" height="${height}" role="img" aria-label="${title}">${rows}</svg></div></figure>`;
 }
 
-export type NavKey = "overview" | "runs" | "run" | "item" | "bench" | "touch" | "ask";
+/** The page's place in the nav; `run` resolves to Live or Runs, `item` and `none` mark no entry. */
+export type NavKey = "overview" | "live" | "runs" | "run" | "item" | "bench" | "touch" | "ask" | "none";
+
+export interface Crumb {
+  label: string;
+  href?: string;
+}
 
 export interface PageParts {
   title: string;
@@ -142,117 +196,78 @@ export interface PageParts {
   body: SafeHtml;
   /** Trusted script for this page, run after the shared one under the same nonce. */
   script?: string;
+  /** The breadcrumb; defaults to the title alone. */
+  crumbs?: Crumb[];
+  /** On a run page, the run shown: the Live entry is active when it is the live run. */
+  runId?: string;
 }
 
-const STYLE = `
-:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#656d76;--line:#d0d7de;--panel:#f6f8fa;--link:#0969da;
---kept:#1a7f37;--rejected:#cf222e;--repaired:#bf8700;--off:#8c959f}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--panel:#161b22;
---link:#58a6ff;--kept:#3fb950;--rejected:#f85149;--repaired:#d29922;--off:#6e7681}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:${BODY_FONT_PX}px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
-header{display:flex;align-items:center;gap:20px;padding:10px 24px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0}
-header .brand{font-weight:600;display:flex;align-items:center;gap:8px}
-nav{display:flex;gap:4px;flex-wrap:wrap}
-nav a{padding:4px 10px;border-radius:6px;color:var(--fg)}nav a.active{background:var(--line)}
-nav span{padding:4px 10px;color:var(--muted)}
-.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:var(--off)}.dot.on{background:var(--kept)}
-main{padding:16px 24px 48px;max-width:1280px}
-h1{font-size:20px;margin:4px 0 12px}h2{font-size:16px;margin:24px 0 8px}h3{font-size:14px;margin:16px 0 6px}
-.muted{color:var(--muted)}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
-.card{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--panel)}
-.card .k{font-size:12px;color:var(--muted)}.card .v{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.card .v.kept{color:var(--kept)}.card .v.rejected{color:var(--rejected)}.card .v.repaired{color:var(--repaired)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(${CHART_BOX}px,100%),1fr));gap:16px}
-.chart{margin:0;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
-.chart figcaption{font-weight:600;margin-bottom:6px}
-.chart text{fill:var(--fg);font-size:${BODY_FONT_PX}px}.chart text.value{fill:var(--muted)}
-rect.kept{fill:var(--kept)}rect.rejected{fill:var(--rejected)}rect.repaired{fill:var(--repaired)}rect.muted{fill:var(--off)}
-.scroll{overflow-x:auto}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
-th,td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-th{font-weight:600;color:var(--muted);font-size:12px}
-.num{text-align:right;white-space:nowrap}
-.badge{display:inline-block;padding:0 8px;border-radius:10px;font-size:12px;border:1px solid currentColor;white-space:nowrap}
-.badge.kept{color:var(--kept)}.badge.rejected{color:var(--rejected)}.badge.repaired{color:var(--repaired)}.badge.muted{color:var(--muted)}
-pre{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px;overflow:auto;max-height:420px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-code{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-details summary{cursor:pointer;color:var(--muted)}
-.attempt{border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin:12px 0}
-dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;margin:0}dl.facts dt{color:var(--muted)}dl.facts dd{margin:0}
-.toggle a,.toggle strong{margin-right:12px}
-.chat{display:flex;flex-direction:column;gap:10px;margin:12px 0;max-width:860px}
-.turn{border:1px solid var(--line);border-radius:8px;padding:6px 12px}.turn p{margin:4px 0}
-.turn.you{background:var(--panel);align-self:flex-end}.turn.error{color:var(--rejected)}
-.answer{white-space:pre-wrap;margin:4px 0}.small{font-size:12px}
-textarea{width:100%;max-width:860px;font:inherit;padding:6px 8px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px}
-`;
+/** What the shell shows around every page. */
+export interface ShellInfo {
+  /** owner/name of the target repo, or null when unknown. */
+  repo: string | null;
+  lastEventUtc: string | null;
+  /** The run the Live entry opens: the run still going, else the newest night, else the newest run. */
+  liveRunId: string | null;
+}
 
-/** Polls the JSON API every 5 seconds: the live dot everywhere, the overview and now panels where shown. */
-const SCRIPT = `
-(() => {
-  const pct = (v) => (v === null || v === undefined ? "n/a" : (v * 100).toFixed(1) + "%");
-  const get = (o, path) => path.split(".").reduce((a, k) => (a === null || a === undefined ? a : a[k]), o);
-  const fill = (src, data) => {
-    for (const el of document.querySelectorAll('[data-src="' + src + '"]')) {
-      const v = get(data, el.dataset.k);
-      el.textContent = el.dataset.f === "pct" ? pct(v) : v === null || v === undefined ? "–" : String(v);
-    }
-  };
-  const cell = (row, text, href) => {
-    const td = row.insertCell();
-    if (text === null || text === undefined) return;
-    if (href) {
-      const a = document.createElement("a");
-      a.href = href;
-      a.textContent = String(text);
-      td.append(a);
-    } else td.textContent = String(text);
-  };
-  const json = async (path) => (await fetch(path, { headers: { accept: "application/json" } })).json();
-  async function tick() {
-    try {
-      const now = await json("/api/now");
-      const dot = document.getElementById("live");
-      if (dot) {
-        dot.className = "dot " + (now.alive ? "on" : "off");
-        dot.title = now.alive ? "crew looks alive" : "no recent events";
-      }
-      fill("now", now);
-      const body = document.getElementById("events");
-      if (body) {
-        body.replaceChildren();
-        for (const e of now.events) {
-          const row = body.insertRow();
-          cell(row, e.tsUtc.replace("T", " ").replace(/\\.\\d+Z?$|Z$/, ""));
-          cell(row, e.runId, e.runId ? "/runs/" + encodeURIComponent(e.runId) : null);
-          cell(row, e.type);
-          cell(row, e.itemId, e.itemId ? "/items/" + encodeURIComponent(e.itemId) : null);
-          cell(row, e.attempt);
-          cell(row, e.step);
-          cell(row, e.detail);
-        }
-      }
-      if (document.querySelector('[data-src="overview"]')) fill("overview", await json("/api/overview" + location.search));
-    } catch {
-      const dot = document.getElementById("live");
-      if (dot) dot.className = "dot off";
-    }
-  }
-  setInterval(tick, 5000);
-})();
-`;
+interface NavEntry {
+  key: NavKey;
+  href: string | null;
+  label: string;
+  icon: IconName;
+}
 
-export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce: string): string {
-  const item = (key: NavKey, href: string | null, text: string): SafeHtml =>
-    href === null ? html`<span>${text}</span>` : html`<a class="${parts.active === key && "active"}" href="${href}">${text}</a>`;
+export function navEntries(liveRunId: string | null): NavEntry[] {
+  return [
+    { key: "overview", href: "/", label: "Overview", icon: "overview" },
+    { key: "live", href: liveRunId === null ? null : runHref(liveRunId), label: "Live", icon: "live" },
+    { key: "runs", href: "/runs", label: "Runs", icon: "runs" },
+    { key: "bench", href: "/bench", label: "Benchmarks", icon: "bench" },
+    { key: "touch", href: "/touch", label: "Touch points", icon: "touch" },
+    { key: "ask", href: "/ask", label: "Ask the crew", icon: "ask" },
+  ];
+}
+
+/** The nav entry a page belongs to: a run page is Live when it shows the live run, else Runs; an item page none. */
+export function activeNav(parts: Pick<PageParts, "active" | "runId">, liveRunId: string | null): NavKey | null {
+  if (parts.active === "run") return parts.runId !== undefined && parts.runId === liveRunId ? "live" : "runs";
+  return parts.active === "item" || parts.active === "none" ? null : parts.active;
+}
+
+/** The live pill text: running, or idle with the time of the last event (to the minute). */
+export function liveText(alive: boolean, lastEventUtc: string | null): string {
+  if (alive) return "Crew running";
+  return lastEventUtc === null ? "Idle" : `Idle · last run ${shortTime(lastEventUtc).slice(0, 16)}`;
+}
+
+function navItem(e: NavEntry, current: boolean): SafeHtml {
+  const inner = html`${icon(e.icon)}<span class="lbl">${e.label}</span>`;
+  if (e.href === null) return html`<li><span class="off" aria-disabled="true" title="${e.label}: no runs yet">${inner}</span></li>`;
+  return html`<li><a href="${e.href}" title="${e.label}"${attr("aria-current", current ? "page" : null)}>${inner}</a></li>`;
+}
+
+function crumbs(list: readonly Crumb[]): SafeHtml {
+  return html`<nav class="crumbs" aria-label="Breadcrumb"><ol>${list.map((c, i) =>
+    i === list.length - 1 || c.href === undefined ? html`<li${attr("aria-current", i === list.length - 1 ? "page" : null)}>${c.label}</li>` : html`<li>${link(c.href, c.label)}</li>`,
+  )}</ol></nav>`;
+}
+
+export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce: string, shell?: ShellInfo): string {
+  const info = shell ?? { repo: null, lastEventUtc: null, liveRunId: nav.latestRunId };
+  const active = activeNav(parts, info.liveRunId);
+  const on = alive ? "on" : "";
+  const state = liveText(alive, info.lastEventUtc);
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${parts.title} · Debt Crew</title><style nonce="${nonce}">${new SafeHtml(STYLE)}</style></head>
-<body><header><div class="brand"><span id="live" class="dot ${alive ? "on" : "off"}" title="${alive ? "crew looks alive" : "no recent events"}"></span>Debt Crew</div>
-<nav>${item("overview", "/", "Overview")}${item("runs", "/runs", "Runs")}${item("run", nav.latestRunId === null ? null : runHref(nav.latestRunId), "Latest run")}${item("item", nav.latestItemId === null ? null : itemHref(nav.latestItemId), "Latest item")}${item("bench", "/bench", "Benchmarks")}${item("touch", "/touch", "Touch points")}${item("ask", "/ask", "Ask")}</nav></header>
-<main>${parts.body}</main>
-<script nonce="${nonce}">${new SafeHtml(SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
+<body><a class="sr skip" href="#main">Skip to content</a><div class="shell">
+<aside class="side" aria-label="Sidebar"><a class="brand" href="/" title="Debt Crew">${new SafeHtml(LOGO_SVG)}<span class="lbl">Debt Crew</span></a>
+<nav><ul>${navEntries(info.liveRunId).map((e) => navItem(e, e.key === active))}</ul></nav>
+<div class="side-foot"><div class="repo" title="Target repo">${icon("repo")}<span class="lbl mono">${info.repo ?? "no target repo"}</span></div>
+<div class="status ${on}" data-live="short" title="${state}"><span class="dot"></span><span class="lbl" data-live-text>${alive ? state : "Idle"}</span></div></div></aside>
+<div class="main"><header class="top">${crumbs(parts.crumbs ?? [{ label: parts.title }])}
+<span class="pill ${on}" data-live><span class="dot"></span><span data-live-text>${state}</span></span></header>
+<main class="content" id="main">${parts.body}</main></div></div>
+<script nonce="${nonce}">${new SafeHtml(SHELL_SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
 }

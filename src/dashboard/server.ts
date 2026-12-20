@@ -37,13 +37,16 @@ import {
   buildTouchPoints,
   getItemDetail,
   getRunDetail,
+  itemTimings,
   listBenchmarks,
+  listEvents,
   listRuns,
   navTargets,
+  type RunDetail,
   type Scope,
 } from "./data.js";
-import { layout, type PageParts } from "./html.js";
-import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage } from "./pages.js";
+import { layout, type PageParts, type ShellInfo } from "./html.js";
+import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage, type NightView } from "./pages.js";
 
 export interface DashboardContext {
   ledger: Ledger;
@@ -78,13 +81,37 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { path: "/api/touch", doc: "Touch points per file, directory and rule; ?bench=1 includes bench runs.", get: (c, q) => buildTouchPoints(c.ledger, scopeOf(q)) },
 ];
 
+/** How many recent events the Live page lists. */
+const LIVE_EVENTS = 20;
+
+const newestNightId = (ctx: DashboardContext): string | null => listRuns(ctx.ledger).find((r) => r.group === "live")?.runId ?? null;
+
+/** The newest live night with its items' times, or null before the first night. */
+function latestNight(ctx: DashboardContext): NightView | null {
+  const id = newestNightId(ctx);
+  const detail = id === null ? null : getRunDetail(ctx.ledger, id, ctx.repo);
+  return detail === null ? null : { detail, timings: itemTimings(ctx.ledger, detail.items) };
+}
+
+const livePage = (ctx: DashboardContext, d: RunDetail): PageParts =>
+  runPage(d, {
+    now: buildNow(ctx.ledger),
+    timings: itemTimings(ctx.ledger, d.items),
+    events: listEvents(ctx.ledger, { runId: d.run.runId, limit: LIVE_EVENTS }),
+    latestItemId: navTargets(ctx.ledger).latestItemId,
+  });
+
 const PAGE_ROUTES: readonly PageRoute[] = [
   {
     path: "/",
-    render: (c, q) => homePage(buildOverview(c.ledger, c.repo, scopeOf(q)), buildNow(c.ledger), buildTouchPoints(c.ledger, scopeOf(q))),
+    render: (c, q) =>
+      homePage(buildOverview(c.ledger, c.repo, scopeOf(q)), buildNow(c.ledger), buildTouchPoints(c.ledger, scopeOf(q)), {
+        night: latestNight(c),
+        bench: listBenchmarks(c.ledger),
+      }),
   },
   { path: "/runs", render: (c) => runsPage(listRuns(c.ledger)) },
-  { path: "/runs/:id", render: (c, _q, id) => nullable(getRunDetail(c.ledger, id, c.repo), runPage) },
+  { path: "/runs/:id", render: (c, _q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d)) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
   { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q))) },
@@ -165,7 +192,10 @@ const sendJson = (req: IncomingMessage, res: ServerResponse, status: number, dat
 
 function sendPage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, status: number, page: PageParts): void {
   const nonce = randomBytes(16).toString("base64");
-  const text = layout(page, navTargets(ctx.ledger), buildNow(ctx.ledger).alive, nonce);
+  const nav = navTargets(ctx.ledger);
+  const now = buildNow(ctx.ledger);
+  const shell: ShellInfo = { repo: ctx.repo, lastEventUtc: now.lastEventUtc, liveRunId: now.run?.runId ?? newestNightId(ctx) ?? nav.latestRunId };
+  const text = layout(page, nav, now.alive, nonce, shell);
   send(req, res, status, "text/html; charset=utf-8", pageCsp(nonce), text);
 }
 

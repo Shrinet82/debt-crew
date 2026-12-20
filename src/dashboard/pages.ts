@@ -4,9 +4,10 @@ import type {
   EventView,
   FinalResult,
   ItemDetail,
+  ItemTiming,
   NowPanel,
   Overview,
-  RepairSummary,
+  PairsSummary,
   RunDetail,
   RunRow,
   Scope,
@@ -17,27 +18,52 @@ import type {
 import { rate } from "./data.js";
 import {
   askHref,
+  attr,
   badge,
   barChart,
+  clock,
   fixed,
   html,
+  icon,
+  idLink,
   itemHref,
   link,
   pct,
   prLink,
   runHref,
+  sectionedTable,
   table,
   time,
   verdictBadge,
-  type Bar,
+  verdictTone,
+  verdictWord,
   type Column,
   type PageParts,
   type SafeHtml,
+  type Segment,
   type Tone,
 } from "./html.js";
+import {
+  attemptSteps,
+  barSvg,
+  dotPair,
+  duration,
+  hbars,
+  intervalBar,
+  legend,
+  liveSteps,
+  pathText,
+  spanMs,
+  stackedCell,
+  stepper,
+  timeline,
+  type TimelineTick,
+} from "./viz.js";
 
-const NIGHTS_SHOWN = 14;
 const TOP_FILES = 8;
+const FEED_MAX = 20;
+/** How to start a live run, for empty states. */
+const START_HINT = html`No live runs yet. Start one with <code>node dist/night.js</code>.`;
 
 interface Live {
   src: string;
@@ -45,186 +71,355 @@ interface Live {
   f?: string;
 }
 
-const liveAttrs = (live: Live | undefined): SafeHtml =>
-  live === undefined ? html`` : html` data-src="${live.src}" data-k="${live.k}" data-f="${live.f ?? ""}"`;
+/** Attributes the page script fills from the JSON API; numbers carry their value so changes can tween. */
+const liveAttrs = (live: Live | undefined, value: unknown): SafeHtml =>
+  live === undefined
+    ? html``
+    : html` data-src="${live.src}" data-k="${live.k}"${attr("data-f", live.f)}${attr("data-v", typeof value === "number" ? value : null)}`;
 
-function card(label: string, value: unknown, tone: Tone | "" = "", live?: Live): SafeHtml {
-  return html`<div class="card"><div class="k">${label}</div><div class="v ${tone}"${liveAttrs(live)}>${value}</div></div>`;
+/** A live value; while it is unknown, an inline skeleton the first poll replaces. */
+const liveSpan = (value: string | number | null | undefined, live: Live, cls = ""): SafeHtml =>
+  value === null || value === undefined
+    ? html`<span class="skel inline"${liveAttrs(live, null)}></span>`
+    : html`<span class="${cls}"${liveAttrs(live, value)}>${value}</span>`;
+
+function kpi(label: string, value: SafeHtml | string | number, opts: { tone?: Tone | ""; live?: Live; raw?: number | null; hero?: boolean } = {}): SafeHtml {
+  return html`<div class="kpi${opts.hero === true ? " hero" : ""}"><div class="v ${opts.tone ?? ""}"${liveAttrs(opts.live, opts.raw ?? value)}>${value}</div><div class="k">${label}</div></div>`;
 }
 
-const span = (value: unknown, live: Live): SafeHtml => html`<span${liveAttrs(live)}>${value ?? "–"}</span>`;
-
-function scopeToggle(base: string, scope: Scope): SafeHtml {
+function segmented(base: string, scope: Scope): SafeHtml {
   const opt = (s: Scope, text: string): SafeHtml =>
-    s === scope ? html`<strong>${text}</strong>` : link(s === "live" ? base : `${base}?bench=1`, text);
-  return html`<p class="toggle">${opt("live", "Live runs only")}${opt("all", "Include bench runs")}</p>`;
+    s === scope ? html`<span aria-current="true">${text}</span>` : link(s === "live" ? base : `${base}?bench=1`, text);
+  return html`<div class="seg" role="group" aria-label="Runs counted">${opt("live", "Live runs only")}${opt("all", "Include bench runs")}</div>`;
 }
 
-const askLink = (question: string): SafeHtml => html`<p>${link(askHref(question), "Ask about this")}</p>`;
+const askButton = (question: string): SafeHtml => html`<a class="btn" href="${askHref(question)}">${icon("ask")}Ask about this</a>`;
 
-const reasonCell = (code: string | null): SafeHtml => (code === null ? html`<span class="muted">–</span>` : html`<code>${code}</code>`);
+const pageHead = (title: SafeHtml | string, meta: SafeHtml | string, actions: SafeHtml | string = ""): SafeHtml =>
+  html`<div class="page-head"><div>${title}${meta === "" ? "" : html`<div class="meta">${meta}</div>`}</div><div class="actions">${actions}</div></div>`;
+
+const card = (title: string, body: SafeHtml, aside: SafeHtml | string = ""): SafeHtml =>
+  html`<section class="card"><div class="card-head"><h2>${title}</h2>${aside}</div>${body}</section>`;
+
+const DASH = html`<span class="muted">–</span>`;
+const reasonCell = (code: string | null): SafeHtml => (code === null ? DASH : html`<code>${code}</code>`);
 const num = <T>(head: string, cell: (row: T) => unknown): Column<T> => ({ head, cell, num: true });
 const col = <T>(head: string, cell: (row: T) => unknown): Column<T> => ({ head, cell });
 
-const EVENT_COLUMNS: Column<EventView>[] = [
-  col("time", (e) => time(e.tsUtc)),
-  col("run", (e) => (e.runId === null ? "" : link(runHref(e.runId), e.runId))),
-  col("type", (e) => e.type),
-  col("item", (e) => (e.itemId === null ? "" : link(itemHref(e.itemId), e.itemId))),
-  num("attempt", (e) => e.attempt),
-  col("step", (e) => e.step),
-  col("detail", (e) => e.detail),
+const OUTCOME_LEGEND = legend([
+  ["kept", "kept"],
+  ["repaired", "kept after repair"],
+  ["rejected", "rejected"],
+]);
+
+/** Kept first try, kept after a repair and rejected, as stacked segments. */
+const outcomeSegments = (kept: number, keptAfterRepair: number, rejected: number): Segment[] => [
+  { value: kept - keptAfterRepair, tone: "kept" },
+  { value: keptAfterRepair, tone: "repaired" },
+  { value: rejected, tone: "rejected" },
 ];
 
-export const eventsTable = (events: readonly EventView[], id?: string): SafeHtml =>
-  table(EVENT_COLUMNS, events, "No events yet.", id);
+const keptRejected = (t: { kept: number; rejected: number }): Segment[] => [
+  { value: t.kept, tone: "kept" },
+  { value: t.rejected, tone: "rejected" },
+];
 
-function nowPanel(now: NowPanel): SafeHtml {
-  const s = (k: string, value: unknown, f?: string): SafeHtml => span(value, { src: "now", k, f });
-  return html`<section id="now"><h2>Now</h2><dl class="facts">
-<dt>Crew</dt><dd>${s("alive", now.alive ? "looks alive" : "no recent events", "alive")}</dd>
-<dt>Running</dt><dd>${s("run.runId", now.run?.runId)}</dd>
-<dt>Item</dt><dd>${s("current.itemId", now.current?.itemId)}</dd>
-<dt>Rule</dt><dd>${s("current.ruleKey", now.current?.ruleKey)}</dd>
-<dt>File</dt><dd>${s("current.file", now.current?.file)}</dd>
-<dt>Attempt</dt><dd>${s("current.attempt", now.current?.attempt)}</dd>
-<dt>Step</dt><dd>${s("current.step", now.current?.step)}</dd>
-<dt>Last event (UTC)</dt><dd>${s("lastEventUtc", now.lastEventUtc)}</dd>
-</dl><h3>Last ${now.events.length} events</h3>${eventsTable(now.events, "events")}</section>`;
+const runOutcome = (r: RunRow): SafeHtml =>
+  stackedCell(outcomeSegments(r.kept, r.keptAfterRepair, r.rejected), `${r.kept} kept · ${r.rejected} rejected`);
+
+const kindChip = (r: Pick<RunRow, "kind" | "group">): SafeHtml => html`<span class="chip">${r.group === "bench" ? "bench" : r.kind}</span>`;
+
+/** How long a run took: to its end, else to its last event while it is going. */
+const runLength = (r: RunRow): number | null => spanMs(r.startedUtc, r.endedUtc ?? r.lastEventUtc);
+
+const runEnd = (r: RunRow, going: boolean): SafeHtml => {
+  if (r.endedUtc !== null) return time(r.endedUtc);
+  return html`<span class="muted">${going ? "running" : "open"}</span>`;
+};
+
+function eventFeed(events: readonly EventView[], live?: { runId: string }): SafeHtml {
+  const rows = events.map(
+    (e) =>
+      html`<li>${clock(e.tsUtc)}<span>${e.type}${e.step === null ? "" : ` · ${e.step}`}</span>${
+        e.itemId === null ? html`<span class="item"></span>` : html`<a class="item" href="${itemHref(e.itemId)}">${e.itemId}</a>`
+      }</li>`,
+  );
+  const top = Math.max(0, ...events.map((e) => e.id));
+  const liveAttrsOf = live === undefined ? html`` : html` id="events" data-feed-run="${live.runId}" data-top="${top}" data-max="${FEED_MAX}"`;
+  return html`<ul class="feed stagger"${liveAttrsOf}>${rows.length === 0 ? html`<li class="empty">No events yet.</li>` : rows}</ul>`;
 }
 
-function rateBars(o: Overview): Bar[] {
-  const t = o.tally;
-  const share = (n: number): number => (rate(n, t.tried) ?? 0) * 100;
-  return [
-    { label: "first try", segments: [{ value: share(t.firstTryKept), tone: "kept" }], note: pct(t.firstTryKeptRate) },
-    {
-      label: "final, after repair",
-      segments: [
-        { value: share(t.firstTryKept), tone: "kept" },
-        { value: share(t.repairedKept), tone: "repaired" },
-      ],
-      note: pct(t.finalKeptRate),
-    },
-  ];
+/** The night the Overview leads with: its run, its items' times and whether it is still going. */
+export interface NightView {
+  detail: RunDetail;
+  timings: ReadonlyMap<string, ItemTiming>;
 }
 
-const keptRejectedBar = (label: string, kept: number, rejected: number): Bar => ({
-  label,
-  segments: [
-    { value: kept, tone: "kept" },
-    { value: rejected, tone: "rejected" },
-  ],
-  note: `${kept} / ${kept + rejected}`,
-});
+export interface HomeExtras {
+  night: NightView | null;
+  bench: readonly BenchEntry[];
+}
 
-export function homePage(o: Overview, now: NowPanel, touch: TouchPoints): PageParts {
+/** One tick per decided item of the night, at its decision time, toned by its final result. */
+export function nightTicks(night: NightView): TimelineTick[] {
+  return night.detail.items.flatMap((i) => {
+    const decided = night.timings.get(i.id)?.decidedUtc;
+    const ms = decided ? Date.parse(decided) : Number.NaN;
+    if (i.verdict === null || Number.isNaN(ms)) return [];
+    const reason = i.verdict === "KEEP" || i.reasonCode === null ? "" : ` ${i.reasonCode}`;
+    return [{ ms, tone: verdictTone(i.verdict, i.attempts), href: itemHref(i.id), title: `${i.id} · ${i.ruleKey} · ${verdictWord(i.verdict, i.attempts)}${reason}` }];
+  });
+}
+
+/** The plain one-line summary of a night: id, length, items tried, and whether it is still going. */
+export function nightLine(r: RunRow, going: boolean): string {
+  return [r.runId, duration(runLength(r)), `${r.tried} tried`, ...(going ? ["running"] : [])].join(" · ");
+}
+
+function nightKpis(d: RunDetail): SafeHtml {
+  const r = d.run;
+  const share = (n: number): number | null => rate(n, r.tried);
+  const run = (k: string, f?: string): Live => ({ src: "run", k, f });
+  const prs = d.items.filter((i) => i.prNumber !== null).length;
+  const ratio = html`<span class="ok-text"${liveAttrs(run("run.kept"), r.kept)}>${r.kept}</span> / <span${liveAttrs(run("run.tried"), r.tried)}>${r.tried}</span>`;
+  return html`<div class="kpis" data-run="${r.runId}">${kpi("kept / tried", ratio, { hero: true })}
+${kpi("first-try kept", pct(share(r.kept - r.keptAfterRepair)), { live: run("firstTry", "pct"), raw: share(r.kept - r.keptAfterRepair) })}
+${kpi("final kept", pct(share(r.kept)), { live: run("final", "pct"), raw: share(r.kept) })}
+${kpi("PRs opened", prs, { live: run("prs") })}
+${kpi("rejected", r.rejected, { tone: "rejected", live: run("run.rejected") })}</div>`;
+}
+
+function nightTimeline(night: NightView): SafeHtml {
+  const r = night.detail.run;
+  const ticks = nightTicks(night);
+  const start = Date.parse(r.startedUtc);
+  const ends = [r.endedUtc, r.lastEventUtc].map((t) => (t ? Date.parse(t) : Number.NaN)).filter((t) => !Number.isNaN(t));
+  const end = Math.max(start, ...ends, ...ticks.map((t) => t.ms));
+  const body = html`<div class="figure">${timeline(ticks, start, end)}${ticks.length === 0 ? html`<p class="empty">No decisions yet in this night.</p>` : ""}</div>`;
+  return card("Night timeline", body, OUTCOME_LEGEND);
+}
+
+const VERDICT_TEXT: Readonly<Record<PairsSummary["verdict"], { text: string; chip: string; tone: Tone }>> = {
+  memory_helps: { text: "measurable help", chip: "helps", tone: "kept" },
+  harm_signal: { text: "a sign of harm", chip: "harm signal", tone: "rejected" },
+  inconclusive: { text: "no measurable help, inconclusive", chip: "inconclusive", tone: "muted" },
+  not_testable: { text: "too few pairs to test", chip: "not testable", tone: "muted" },
+};
+
+const verdictChip = (p: PairsSummary): SafeHtml => badge(VERDICT_TEXT[p.verdict].tone, VERDICT_TEXT[p.verdict].chip);
+
+/** The newest entry with a summary of the wanted kind. */
+const newest = <T>(entries: readonly BenchEntry[], pick: (e: BenchEntry) => T | null): { entry: BenchEntry; value: T } | null => {
+  for (const entry of [...entries].reverse()) {
+    const value = pick(entry);
+    if (value !== null) return { entry, value };
+  }
+  return null;
+};
+
+const repairOf = (e: BenchEntry) => (e.repair !== null && e.repair.overall.n > 0 ? e.repair : null);
+const pairsOf = (e: BenchEntry) => e.pairs;
+
+const repairSentence = (rate: number | null): string => `Repair fixes ${pct(rate)} of failed first attempts`;
+const memorySentence = (p: PairsSummary): string => `Lessons memory: ${VERDICT_TEXT[p.verdict].text}`;
+const share = (v: number): string => pct(v);
+const interval = (low: number | undefined, high: number | undefined, scale: (v: number) => string): string =>
+  low === undefined || high === undefined ? "n/a" : `${scale(low)} to ${scale(high)}`;
+
+function rateInterval(line: { rate: number | null; interval: { low: number; high: number } | null }): SafeHtml {
+  return intervalBar({
+    point: line.rate,
+    low: line.interval?.low ?? null,
+    high: line.interval?.high ?? null,
+    label: `${pct(line.rate)}, 95% interval ${interval(line.interval?.low, line.interval?.high, share)}`,
+  });
+}
+
+function experiments(bench: readonly BenchEntry[]): SafeHtml {
+  const repair = newest(bench, repairOf);
+  const pairs = newest(bench, pairsOf);
+  if (repair === null && pairs === null) return card("Experiments", html`<p class="empty">No benchmarks recorded.</p>`);
+  const o = repair?.value.overall;
+  const repairPart =
+    o === undefined
+      ? html`<p class="empty">No repair replays recorded.</p>`
+      : html`<div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateInterval(o)}<p class="small muted">${o.repaired} of ${o.n} · 95% interval ${interval(o.interval?.low, o.interval?.high, share)}</p></div>`;
+  const memoryPart = pairs === null ? "" : html`<p class="summary">${memorySentence(pairs.value)} ${verdictChip(pairs.value)}</p>`;
+  return card("Experiments", html`<div class="stack">${repairPart}${memoryPart}</div>`, link("/bench", "Benchmarks"));
+}
+
+type KeptFixRow = Overview["keptFixes"][number];
+
+const KEPT_COLUMNS: Column<KeptFixRow>[] = [
+  col("item", (f) => idLink(itemHref(f.itemId), f.itemId)),
+  col("run", (f) => idLink(runHref(f.runId), f.runId)),
+  col("rule", (f) => html`<code>${f.ruleKey}</code>`),
+  col("file", (f) => pathText(f.file)),
+  num("attempts", (f) => f.attempts),
+  num("PR", (f) => prLink(f.prNumber, f.prUrl)),
+];
+
+function scopeLine(o: Overview): SafeHtml {
+  const ov = (k: string): Live => ({ src: "overview", k });
   const t = o.tally;
-  const ov = (k: string, f?: string): Live => ({ src: "overview", k, f });
-  const body = html`<h1>Overview</h1>${scopeToggle("/", o.scope)}
-<div class="cards">
-${card("Live runs", o.runs.live, "", ov("runs.live"))}${card("Bench runs", o.runs.bench, "", ov("runs.bench"))}
-${card("Items tried", t.tried, "", ov("tally.tried"))}${card("Kept", t.kept, "kept", ov("tally.kept"))}
-${card("Rejected", t.rejected, "rejected", ov("tally.rejected"))}${card("Needed a repair", t.neededRepair, "repaired", ov("tally.neededRepair"))}
-${card("First-try kept", pct(t.firstTryKeptRate), "", ov("tally.firstTryKeptRate", "pct"))}
-${card("Final kept", pct(t.finalKeptRate), "kept", ov("tally.finalKeptRate", "pct"))}
-</div>
-<h2>Charts</h2><div class="grid">
-${barChart("Kept vs rejected per night", o.nights.slice(-NIGHTS_SHOWN).map((n) => keptRejectedBar(n.runId, n.kept, n.rejected)))}
-${barChart("Rejection reasons", o.rejectionReasons.map((r) => ({ label: r.code, segments: [{ value: r.count, tone: "rejected" }] })))}
-${barChart("First-try vs final kept rate", t.tried === 0 ? [] : rateBars(o), 100)}
-${barChart("Top touched files", touch.files.slice(0, TOP_FILES).map((f) => keptRejectedBar(f.key, f.kept, f.rejected)))}
-</div>
-${nowPanel(now)}
-<h2>Fixes kept (${o.keptFixes.length})</h2>${table<Overview["keptFixes"][number]>(
-    [
-      col("item", (f: Overview["keptFixes"][number]) => link(itemHref(f.itemId), f.itemId)),
-      col("run", (f) => link(runHref(f.runId), f.runId)),
-      col("rule", (f) => html`<code>${f.ruleKey}</code>`),
-      col("file", (f) => f.file),
-      num("attempts", (f) => f.attempts),
-      num("PR", (f) => prLink(f.prNumber, f.prUrl)),
-    ],
-    o.keptFixes,
-    "No fixes kept yet.",
-  )}
-<h2>Rejection reasons</h2>${table<Overview["rejectionReasons"][number]>(
-    [col("reason", (r: Overview["rejectionReasons"][number]) => reasonCell(r.code)), col("meaning", (r) => r.sentence), num("items", (r) => r.count)],
-    o.rejectionReasons,
+  const runs = o.scope === "live" ? html`${liveSpan(o.runs.live, ov("runs.live"))} live nights` : html`${liveSpan(o.runs.live, ov("runs.live"))} live and ${liveSpan(o.runs.bench, ov("runs.bench"))} bench runs`;
+  return html`<p class="summary">Across ${runs}: <strong>${liveSpan(t.tried, ov("tally.tried"))}</strong> tried · <strong>${liveSpan(t.kept, ov("tally.kept"))}</strong> kept · <strong>${liveSpan(t.rejected, ov("tally.rejected"))}</strong> rejected · <strong>${liveSpan(t.neededRepair, ov("tally.neededRepair"))}</strong> needed a repair</p>`;
+}
+
+export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras: HomeExtras = { night: null, bench: [] }): PageParts {
+  const night = extras.night;
+  const going = night !== null && now.run?.runId === night.detail.run.runId;
+  const lead =
+    night === null
+      ? html`<section class="card"><p class="empty">${START_HINT}</p></section>`
+      : html`${nightKpis(night.detail)}${nightTimeline(night)}`;
+  const reasons = hbars(
+    o.rejectionReasons.map((r) => ({ label: html`<code>${r.code}</code>`, title: r.sentence, segments: [{ value: r.count, tone: "rejected" }], note: String(r.count) })),
     "No rejections.",
-  )}`;
+  );
+  const files = hbars(
+    touch.files.slice(0, TOP_FILES).map((f) => ({ label: pathText(f.key, 36), segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
+    "Nothing touched yet.",
+  );
+  const summary = night === null ? "" : html`<p class="summary">${link(runHref(night.detail.run.runId), nightLine(night.detail.run, going))}</p>`;
+  const body = html`<div class="stack">${pageHead(html`<h1>Overview</h1>`, summary)}
+${lead}
+<div class="page-head">${scopeLine(o)}${segmented("/", o.scope)}</div>
+<div class="cols">${card("Why fixes were rejected", reasons)}${card("Most touched files", files, legend([["kept", "kept"], ["rejected", "rejected"]]))}</div>
+${experiments(extras.bench)}
+${card(`Fixes kept (${o.keptFixes.length})`, table(KEPT_COLUMNS, o.keptFixes, "No fixes kept yet."))}</div>`;
   return { title: "Overview", active: "overview", body };
 }
 
-const runEnd = (r: RunRow): SafeHtml => (r.endedUtc === null ? html`<span class="muted">open</span>` : time(r.endedUtc));
-
 const RUN_COLUMNS: Column<RunRow>[] = [
-  col("run", (r) => link(runHref(r.runId), r.runId)),
-  col("kind", (r) => (r.group === "bench" ? html`${r.kind} <span class="muted">(bench)</span>` : r.kind)),
+  col("run", (r) => idLink(runHref(r.runId), r.runId)),
+  col("kind", kindChip),
   col("started (UTC)", (r) => time(r.startedUtc)),
-  col("ended (UTC)", runEnd),
+  num("duration", (r) => (r.endedUtc === null ? html`<span class="muted">open</span>` : duration(runLength(r)))),
+  col("outcome", runOutcome),
   num("tried", (r) => r.tried),
-  num("kept", (r) => r.kept),
-  num("rejected", (r) => r.rejected),
   num("needed repair", (r) => r.repaired),
   num("kept after repair", (r) => r.keptAfterRepair),
   num("kept rate", (r) => pct(rate(r.kept, r.tried))),
 ];
 
+const RUN_GROUPS: readonly [RunRow["group"], string][] = [
+  ["live", "Live nights"],
+  ["bench", "Bench runs"],
+  ["other", "Other runs"],
+];
+
 export function runsPage(runs: readonly RunRow[]): PageParts {
-  return { title: "Runs", active: "runs", body: html`<h1>Runs</h1>${table(RUN_COLUMNS, runs, "No runs yet.")}` };
+  const sections = RUN_GROUPS.map(([group, label]) => ({ label, rows: runs.filter((r) => r.group === group) }));
+  const body = html`<div class="stack">${pageHead(html`<h1>Runs</h1>`, `${runs.length} runs, newest first`)}
+<section class="card"><div class="card-head"><h2>All runs</h2>${OUTCOME_LEGEND}</div>${sectionedTable(RUN_COLUMNS, sections, "No runs yet.")}</section></div>`;
+  return { title: "Runs", active: "runs", body };
 }
 
-export function runPage(d: RunDetail): PageParts {
-  const r = d.run;
-  const body = html`<h1>Run ${r.runId}</h1>${askLink(`What happened in run ${r.runId}?`)}<dl class="facts">
-<dt>Kind</dt><dd>${r.kind}</dd><dt>Started (UTC)</dt><dd>${time(r.startedUtc)}</dd><dt>Ended (UTC)</dt><dd>${runEnd(r)}</dd>
-<dt>Last event (UTC)</dt><dd>${time(r.lastEventUtc)}</dd>
-<dt>Tried / kept / rejected</dt><dd>${r.tried} / ${r.kept} / ${r.rejected}</dd><dt>Needed a repair</dt><dd>${r.repaired}</dd>
-<dt>Kept after repair</dt><dd>${r.keptAfterRepair}</dd>
-</dl><h2>Items (${d.items.length})</h2>${table<RunDetail["items"][number]>(
+/** What the Live page shows beside the run: the crew's current work, item times, recent events. */
+export interface RunExtras {
+  now: NowPanel | null;
+  timings: ReadonlyMap<string, ItemTiming>;
+  events: readonly EventView[];
+  latestItemId: string | null;
+}
+
+function nowCard(now: NowPanel): SafeHtml {
+  const cur = now.current;
+  const n = (k: string): Live => ({ src: "now", k });
+  const what = html`<div class="what"><a id="now-item" href="${cur === null ? "#now" : itemHref(cur.itemId)}">${liveSpan(cur?.itemId, n("current.itemId"), "mono")}</a>${liveSpan(cur?.ruleKey, n("current.ruleKey"), "mono")}${liveSpan(cur?.file, n("current.file"), "mono trunc")}<span class="small muted">attempt ${liveSpan(cur?.attempt, n("current.attempt"))}</span></div>`;
+  return html`<section class="card now" id="now" aria-live="polite"><div class="card-head"><h2>Now</h2></div>${what}${stepper(liveSteps(cur?.step ?? null), "now-steps")}</section>`;
+}
+
+type RunItem = RunDetail["items"][number];
+
+function itemsTable(d: RunDetail, timings: ReadonlyMap<string, ItemTiming>): SafeHtml {
+  const runStart = Date.parse(d.run.startedUtc);
+  const took = (i: RunItem): number | null => {
+    const t = timings.get(i.id);
+    const start = t?.startedUtc ? Math.max(Date.parse(t.startedUtc), runStart) : Number.NaN;
+    const end = t?.decidedUtc ? Date.parse(t.decidedUtc) : Number.NaN;
+    return Number.isNaN(start) || Number.isNaN(end) || end < start ? null : end - start;
+  };
+  const longest = Math.max(1, ...d.items.map((i) => took(i) ?? 0));
+  const timeCell = (i: RunItem): SafeHtml => {
+    const ms = took(i);
+    return ms === null ? DASH : stackedCell([{ value: ms, tone: "muted" }], duration(ms), longest);
+  };
+  return table<RunItem>(
     [
-      col("item", (i: RunDetail["items"][number]) => link(itemHref(i.id), i.id)),
-      col("rule", (i) => html`<code>${i.ruleKey}</code>`),
-      col("file", (i) => i.file),
-      num("attempts", (i) => i.attempts),
       col("final", (i) => verdictBadge(i.verdict, i.attempts)),
+      col("item", (i) => idLink(itemHref(i.id), i.id)),
+      col("rule", (i) => html`<code>${i.ruleKey}</code>`),
+      col("file", (i) => pathText(i.file)),
+      num("attempts", (i) => i.attempts),
       col("reason", (i) => reasonCell(i.verdict === "KEEP" ? null : i.reasonCode)),
       num("PR", (i) => prLink(i.prNumber, i.prUrl)),
+      col("time", timeCell),
     ],
     d.items,
     "No items in this run.",
-  )}`;
-  return { title: `Run ${r.runId}`, active: "run", body };
+  );
+}
+
+export function runPage(d: RunDetail, extras: RunExtras = { now: null, timings: new Map(), events: [], latestItemId: null }): PageParts {
+  const r = d.run;
+  const going = extras.now?.run?.runId === r.runId;
+  const run = (k: string): Live => ({ src: "run", k });
+  const counts = html`<span class="stacked"${going ? attr("data-run", r.runId) : ""}><span class="cellbar">${barSvg(outcomeSegments(r.kept, r.keptAfterRepair, r.rejected), r.kept + r.rejected)}</span><span class="n"><span class="ok-text"${liveAttrs(run("run.kept"), r.kept)}>${r.kept}</span> kept · <span class="fail-text"${liveAttrs(run("run.rejected"), r.rejected)}>${r.rejected}</span> rejected · <span${liveAttrs(run("run.repaired"), r.repaired)}>${r.repaired}</span> needed a repair · ${r.keptAfterRepair} kept after repair</span></span>`;
+  const meta = html`${kindChip(r)}<span>${time(r.startedUtc)} → ${runEnd(r, going)}</span><span>${duration(runLength(r))}</span>${counts}`;
+  const latest = extras.latestItemId === null ? "" : html`<a class="btn" href="${itemHref(extras.latestItemId)}">Latest item</a>`;
+  const body = html`<div class="stack">${pageHead(html`<h1 class="mono">${r.runId}</h1>`, meta, html`${latest}${askButton(`What happened in run ${r.runId}?`)}`)}
+${going && extras.now !== null ? nowCard(extras.now) : ""}
+${card(`Items (${d.items.length})`, itemsTable(d, extras.timings), OUTCOME_LEGEND)}
+${card("Recent events", eventFeed(extras.events, { runId: r.runId }))}</div>`;
+  return { title: `Run ${r.runId}`, active: "run", runId: r.runId, crumbs: [{ label: "Runs", href: "/runs" }, { label: r.runId }], body };
 }
 
 const STEP_COLUMNS: Column<StepView>[] = [
   col("step", (s) => s.step),
   col("status", (s) => s.status),
   col("started (UTC)", (s) => time(s.startedUtc)),
-  col("finished (UTC)", (s) => time(s.finishedUtc)),
   num("seconds", (s) => fixed(s.seconds, 1)),
-  col("result", (s) => [
-    s.summary,
-    s.outputs.map((o) => html`<details><summary>${o.name} output</summary><pre>${o.tail}</pre></details>`),
-  ]),
+  col("result", (s) => s.summary),
 ];
 
-const runCell = (runId: string | null): SafeHtml => (runId === null ? html`<span class="muted">–</span>` : link(runHref(runId), runId));
+const runCell = (runId: string | null): SafeHtml => (runId === null ? DASH : link(runHref(runId), runId));
 
-function attemptSection(a: AttemptView): SafeHtml {
-  const verdict = verdictBadge(a.verdict, a.verdict === null ? 1 : a.attempt);
-  return html`<section class="attempt"><h3>Attempt ${a.attempt}${a.attempt > 1 ? html` ${badge("repaired", "repair")}` : ""} ${verdict}</h3>
+/** Each line of a diff, added lines tinted ok and removed lines tinted fail. */
+export function diffBlock(diff: string): SafeHtml {
+  const lines = diff.replace(/\n$/, "").split("\n");
+  const cls = (l: string): string => {
+    if (l.startsWith("@@")) return "hunk";
+    if (l.startsWith("+") && !l.startsWith("+++")) return "add";
+    return l.startsWith("-") && !l.startsWith("---") ? "del" : "";
+  };
+  return html`<pre class="diff">${lines.map((l) => html`<span class="${cls(l)}">${l}</span>`)}</pre>`;
+}
+
+function evidence(a: AttemptView): SafeHtml {
+  const failed = a.verdict !== null && a.verdict !== "KEEP";
+  const tails = a.steps.flatMap((s) => s.outputs.map((o) => html`<p class="small muted">${s.step} · ${o.name} output</p><pre>${o.tail}</pre>`));
+  return html`<details${failed && tails.length > 0 ? attr("open", "") : ""}><summary>${failed ? "Failure evidence" : "Step details"}</summary>${table(STEP_COLUMNS, a.steps, "No steps recorded.")}${tails}</details>`;
+}
+
+function lessons(a: AttemptView): SafeHtml {
+  if (a.lessons.length === 0) return html`<p class="small muted">No lessons shown.</p>`;
+  return html`<div><p class="small muted">Lessons shown (${a.lessons.length})</p><ul class="lessons">${a.lessons.map(
+    (l) => html`<li><blockquote>${l.text}<cite>${l.id} · ${l.status}</cite></blockquote></li>`,
+  )}</ul></div>`;
+}
+
+function attemptBlock(a: AttemptView): SafeHtml {
+  const tries = a.verdict === null ? 1 : a.attempt;
+  return html`<li class="attempt"><span class="marker ${verdictTone(a.verdict, tries)}"></span>
+<div class="attempt-head"><h3>Attempt ${a.attempt} · ${a.attempt > 1 ? "repair" : "first try"}</h3>${verdictBadge(a.verdict, tries)}</div>
+<div class="attempt-body">${stepper(attemptSteps(a.steps))}
 <dl class="facts"><dt>Worked in run</dt><dd>${runCell(a.runId)}</dd><dt>Reason</dt><dd>${reasonCell(a.reasonCode)}</dd><dt>PR</dt><dd>${prLink(a.prNumber, a.prUrl)}</dd>
 <dt>Lines changed</dt><dd>${a.linesChanged ?? "–"}</dd></dl>
-${table(STEP_COLUMNS, a.steps, "No steps recorded.")}
-<h3>Lessons shown (${a.lessons.length})</h3>${
-    a.lessons.length === 0
-      ? html`<p class="muted">None.</p>`
-      : html`<ul>${a.lessons.map((l) => html`<li><code>${l.id}</code> <span class="muted">(${l.status})</span> ${l.text}</li>`)}</ul>`
-  }
-${a.diff === null ? html`<p class="muted">No diff stored.</p>` : html`<details open><summary>Diff</summary><pre>${a.diff}</pre></details>`}
-</section>`;
+${evidence(a)}
+${a.diff === null ? html`<p class="small muted">No diff stored.</p>` : diffBlock(a.diff)}
+${lessons(a)}</div></li>`;
 }
 
 /** The final verdict of an item, with the reason when it was not kept. */
@@ -233,121 +428,135 @@ const finalCell = (f: FinalResult): SafeHtml[] => [
   f.verdict === null || f.verdict === "KEEP" ? html`` : html` ${reasonCell(f.reasonCode)}`,
 ];
 
-const COPY_COLUMNS: Column<ItemDetail["copies"][number]>[] = [
-  col("copy", (c) => link(itemHref(c.id), c.id)),
-  col("label", (c) => c.label ?? "–"),
-  col("arm", (c) => c.arm ?? "–"),
-  num("attempts", (c) => c.attempts),
-  col("final", finalCell),
-];
+const copyChip = (c: ItemDetail["copies"][number]): SafeHtml =>
+  html`<span class="chip ${verdictTone(c.verdict, c.attempts)}" title="${[c.label, c.arm].filter((x) => x !== null).join(" ")}">${link(itemHref(c.id), c.id)} · ${verdictWord(c.verdict, c.attempts)}${
+    c.verdict === null || c.verdict === "KEEP" ? "" : html` ${reasonCell(c.reasonCode)}`
+  }</span>`;
 
 export function itemPage(d: ItemDetail): PageParts {
   const i = d.item;
   const o = d.original;
-  const body = html`<h1>Item ${i.id}</h1>${askLink(`What happened on item ${i.id}?`)}<dl class="facts">
+  const last = d.attempts.findLast((a) => a.verdict !== null);
+  const worked = [...new Set(d.attempts.flatMap((a) => (a.runId === null ? [] : [a.runId])))];
+  const meta = html`${verdictBadge(last?.verdict ?? null, last?.attempt ?? d.attempts.length)}<code>${i.ruleKey}</code>${pathText(i.file, 60)}`;
+  const facts = html`<dl class="facts">
 <dt>Rule</dt><dd><code>${i.ruleKey}</code></dd><dt>File</dt><dd>${i.file}</dd>
 <dt>Issue keys</dt><dd>${i.issueKeys.length === 0 ? "–" : i.issueKeys.join(", ")}</dd>
 <dt>Status</dt><dd>${i.status}</dd><dt>Severity</dt><dd>${i.severity ?? "–"}</dd>
 <dt>Scouted in</dt><dd>${runCell(i.scoutedIn)}</dd>
+<dt>Worked on in</dt><dd>${worked.length === 0 ? "–" : html`<span class="chips">${worked.map((r) => html`<span class="chip">${link(runHref(r), r)}</span>`)}</span>`}</dd>
 ${o === null ? "" : html`<dt>Copy of</dt><dd>${link(itemHref(o.id), o.id)} <span class="muted">${i.benchLabel ?? ""} ${i.benchArm ?? ""}</span></dd><dt>Original's final</dt><dd>${finalCell(o)}</dd>`}
-</dl>
-${d.copies.length === 0 ? "" : html`<h2>Bench and repair copies (${d.copies.length})</h2>${table(COPY_COLUMNS, d.copies)}`}
-<h2>Attempts (${d.attempts.length})</h2>${d.attempts.length === 0 ? html`<p class="muted">Not tried yet.</p>` : d.attempts.map(attemptSection)}
-${d.closeout === null ? "" : html`<h2>Closeout</h2>${table(STEP_COLUMNS, [d.closeout])}`}
-<h2>Events (${d.events.length})</h2>${eventsTable(d.events)}`;
-  return { title: `Item ${i.id}`, active: "item", body };
+</dl>`;
+  const copies = d.copies.length === 0 ? "" : html`<h3>Bench and repair copies (${d.copies.length})</h3><div class="chips">${d.copies.map(copyChip)}</div>`;
+  const attempts = d.attempts.length === 0 ? html`<p class="empty">Not tried yet.</p>` : html`<ol class="attempts">${d.attempts.map(attemptBlock)}</ol>`;
+  const closeout = d.closeout === null ? "" : html`<p class="small muted">Closeout: ${d.closeout.summary} · ${time(d.closeout.finishedUtc)}</p>`;
+  const body = html`<div class="stack">${pageHead(html`<h1 class="mono">${i.id}</h1>`, meta, askButton(`What happened on item ${i.id}?`))}
+<section class="card">${facts}${copies}</section>
+${card(`Attempts (${d.attempts.length})`, html`${attempts}${closeout}`)}
+${card(`Events (${d.events.length})`, eventFeed(d.events))}</div>`;
+  return { title: `Item ${i.id}`, active: "item", crumbs: [{ label: "Runs", href: "/runs" }, { label: i.runId, href: runHref(i.runId) }, { label: i.id }], body };
 }
 
-const interval = (low: number | undefined, high: number | undefined, scale: (v: number) => string): string =>
-  low === undefined || high === undefined ? "n/a" : `${scale(low)} to ${scale(high)}`;
-const points = (v: number): string => v.toFixed(1);
-const share = (v: number): string => pct(v);
+const points = (v: number): string => `${v.toFixed(1)} pts`;
+
+const REASON_COLUMNS: Column<NonNullable<BenchEntry["repair"]>["byReason"][number]>[] = [
+  col("source reason", (x) => reasonCell(x.reason)),
+  num("replayed", (x) => x.line.n),
+  num("repaired", (x) => x.line.repaired),
+  num("rate", (x) => pct(x.line.rate)),
+  col("95% interval", (x) => html`<span class="stacked"><span class="cellbar">${rateInterval(x.line)}</span><span class="n">${interval(x.line.interval?.low, x.line.interval?.high, share)}</span></span>`),
+];
+
+const REPLAY_COLUMNS: Column<BenchEntry>[] = [
+  col("label", (e) => idLink(runHref(e.runId), e.label)),
+  num("replayed", (e) => e.repair?.overall.n),
+  num("repaired", (e) => e.repair?.overall.repaired),
+  num("rate", (e) => pct(e.repair?.overall.rate)),
+  col("excluded", (e) => (e.repair?.excluded ?? []).filter((x) => x.count > 0).map((x) => `${x.why} ${x.count}`).join(", ") || "–"),
+];
+
+function repairCard(entries: readonly BenchEntry[]): SafeHtml {
+  const repairs = entries.filter((e) => e.repair !== null);
+  const latest = newest(entries, repairOf);
+  if (latest === null) return card("Repair loop", html`<p class="empty">No repair replays recorded.</p>`);
+  const o = latest.value.overall;
+  const body = html`<div class="stack"><div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateInterval(o)}
+<p class="small muted">${o.n} replayed · ${o.repaired} repaired · 95% interval ${interval(o.interval?.low, o.interval?.high, share)} · ${latest.entry.label}</p></div>
+${table(REASON_COLUMNS, latest.value.byReason, "No replays.")}
+${repairs.length > 1 ? html`<h3>All replays</h3>${table(REPLAY_COLUMNS, repairs)}` : ""}</div>`;
+  return card("Repair loop", body);
+}
+
+const PAIRS_COLUMNS: Column<BenchEntry & { pairs: PairsSummary }>[] = [
+  col("label", (e) => idLink(runHref(e.runId), e.label)),
+  num("n", (e) => e.pairs.n),
+  num("effect", (e) => (e.pairs.effect === null ? "n/a" : points(e.pairs.effect))),
+  col("95% interval", (e) => {
+    const iv = e.pairs.interval;
+    const text = interval(iv?.low, iv?.high, points);
+    return html`<span class="stacked"><span class="cellbar">${intervalBar({ point: e.pairs.effect, low: iv?.low ?? null, high: iv?.high ?? null, min: -100, max: 100, label: `effect ${text}` })}</span><span class="n">${text}</span></span>`;
+  }),
+  num("b / c", (e) => `${e.pairs.b} / ${e.pairs.c}`),
+  col("verdict", (e) => verdictChip(e.pairs)),
+];
+
+function memoryCard(entries: readonly BenchEntry[]): SafeHtml {
+  const runs = entries.filter((e): e is BenchEntry & { pairs: PairsSummary } => e.pairs !== null);
+  const latest = runs.at(-1);
+  if (latest === undefined) return card("Lessons memory", html`<p class="empty">No with/without runs recorded.</p>`);
+  const p = latest.pairs;
+  const line = `${memorySentence(p)}. Kept ${pct(p.keptRateWith)} with lessons and ${pct(p.keptRateWithout)} without, over ${p.n} pairs (${latest.label}).`;
+  const dots = html`<ul class="hbars">${runs.map(
+    (e) =>
+      html`<li><span class="l mono">${e.label}</span>${dotPair(e.pairs.keptRateWith, e.pairs.keptRateWithout, `${e.label}: kept ${pct(e.pairs.keptRateWith)} with, ${pct(e.pairs.keptRateWithout)} without`)}<span class="n">${pct(e.pairs.keptRateWith)} / ${pct(e.pairs.keptRateWithout)}</span></li>`,
+  )}</ul>`;
+  const body = html`<div class="stack"><p class="summary">${line}</p>${legend([["repaired", "kept with lessons"], ["muted", "kept without"]])}${dots}${table(PAIRS_COLUMNS, runs)}</div>`;
+  return card("Lessons memory", body);
+}
+
+function benchLine(entries: readonly BenchEntry[]): string {
+  const repair = newest(entries, repairOf);
+  const pairs = newest(entries, pairsOf);
+  const parts = [
+    ...(repair === null ? [] : [`${repairSentence(repair.value.overall.rate)} (${repair.value.overall.repaired} of ${repair.value.overall.n}).`]),
+    ...(pairs === null ? [] : [`${memorySentence(pairs.value)}.`]),
+  ];
+  return parts.length === 0 ? "No benchmarks recorded." : parts.join(" ");
+}
+
+const LABEL_COLUMNS: Column<BenchEntry>[] = [
+  col("label", (e) => idLink(runHref(e.runId), e.label)),
+  col("kind", (e) => (e.kind === "pairs" ? "with / without" : "repair replay")),
+  col("started (UTC)", (e) => time(e.startedUtc)),
+];
 
 export function benchPage(entries: readonly BenchEntry[]): PageParts {
-  const pairs = entries.filter((e) => e.kind === "pairs");
-  const repairs = entries.filter((e) => e.kind === "repair");
   const errors = entries.filter((e) => e.error !== null);
-  const p = (e: BenchEntry) => e.pairs;
-  const r = (e: BenchEntry) => e.repair;
-  const body = html`<h1>Benchmarks</h1>
-<h2>Labels (${entries.length})</h2>${table<BenchEntry>(
-    [col("label", (e: BenchEntry) => link(runHref(e.runId), e.label)), col("kind", (e) => (e.kind === "pairs" ? "with / without" : "repair replay")), col("started (UTC)", (e) => time(e.startedUtc))],
-    entries,
-    "No benchmark runs yet.",
-  )}
-<h2>With / without memory</h2>${table<BenchEntry>(
-    [
-      col("label", (e: BenchEntry) => e.label),
-      col("set", (e) => p(e)?.set),
-      col("lessons", (e) => p(e)?.lessons ?? "–"),
-      num("n", (e) => p(e)?.n),
-      num("kept with", (e) => pct(p(e)?.keptRateWith)),
-      num("kept without", (e) => pct(p(e)?.keptRateWithout)),
-      num("b", (e) => p(e)?.b),
-      num("c", (e) => p(e)?.c),
-      num("p helps", (e) => fixed(p(e)?.pHelps, 4)),
-      num("p harms", (e) => fixed(p(e)?.pHarms, 4)),
-      num("effect (points)", (e) => fixed(p(e)?.effect, 1)),
-      num("95% interval", (e) => interval(p(e)?.interval?.low, p(e)?.interval?.high, points)),
-      col("verdict", (e) => (p(e) ? html`<code>${p(e)?.verdict}</code>` : "")),
-    ],
-    pairs,
-    "No with/without runs yet.",
-  )}
-<h2>Repair replay</h2>${table<BenchEntry>(
-    [
-      col("label", (e: BenchEntry) => e.label),
-      num("corpus", (e) => r(e)?.corpus),
-      num("replayed", (e) => r(e)?.overall.n),
-      num("repaired", (e) => r(e)?.overall.repaired),
-      num("rate", (e) => pct(r(e)?.overall.rate)),
-      num("95% interval", (e) => interval(r(e)?.overall.interval?.low, r(e)?.overall.interval?.high, share)),
-      col("excluded", (e) => (r(e)?.excluded ?? []).filter((x) => x.count > 0).map((x) => `${x.why} ${x.count}`).join(", ") || "–"),
-    ],
-    repairs,
-    "No repair replay runs yet.",
-  )}
-${repairs.map(
-  (e) => html`<h3>${e.label}: by source reason</h3>${table<RepairSummary["byReason"][number]>(
-    [
-      col("source reason", (x) => reasonCell(x.reason)),
-      num("replayed", (x) => x.line.n),
-      num("repaired", (x) => x.line.repaired),
-      num("rate", (x) => pct(x.line.rate)),
-      num("95% interval", (x) => interval(x.line.interval?.low, x.line.interval?.high, share)),
-    ],
-    e.repair?.byReason ?? [],
-    "No replays.",
-  )}`,
-)}
-${errors.length === 0 ? "" : html`<h2>Unreadable labels</h2><ul>${errors.map((e) => html`<li>${e.label}: ${e.error}</li>`)}</ul>`}`;
+  const body = html`<div class="stack">${pageHead(html`<h1>Benchmarks</h1>`, benchLine(entries))}
+<div class="cols">${repairCard(entries)}${memoryCard(entries)}</div>
+${card(`Labels (${entries.length})`, table(LABEL_COLUMNS, entries, "No benchmarks recorded."))}
+${errors.length === 0 ? "" : card("Unreadable labels", html`<ul>${errors.map((e) => html`<li><span class="mono">${e.label}</span>: ${e.error}</li>`)}</ul>`)}</div>`;
   return { title: "Benchmarks", active: "bench", body };
 }
 
-const touchTable = (head: string, rows: readonly TouchRow[], key: (k: string) => unknown = (k) => k): SafeHtml =>
-  table<TouchRow>(
-    [
-      col(head, (t) => key(t.key)),
-      num("tried", (t) => t.tried),
-      num("kept", (t) => t.kept),
-      num("rejected", (t) => t.rejected),
-      num("kept rate", (t) => pct(t.keptRate)),
-      num("lines changed", (t) => t.linesChanged),
-    ],
-    rows,
-    "Nothing touched yet.",
-  );
+const touchColumns = (head: string, key: (k: string) => unknown): Column<TouchRow>[] => [
+  col(head, (t) => key(t.key)),
+  num("tried", (t) => t.tried),
+  col("kept / rejected", (t) => stackedCell(keptRejected(t), `${t.kept} / ${t.rejected}`)),
+  num("kept rate", (t) => pct(t.keptRate)),
+  num("lines changed", (t) => t.linesChanged),
+];
 
 export function touchPage(t: TouchPoints): PageParts {
-  const body = html`<h1>Touch points</h1>${scopeToggle("/touch", t.scope)}
-<div class="grid">${barChart("Top touched files", t.files.slice(0, TOP_FILES).map((f) => keptRejectedBar(f.key, f.kept, f.rejected)))}
-${barChart("Top touched directories", t.directories.slice(0, TOP_FILES).map((f) => keptRejectedBar(f.key, f.kept, f.rejected)))}</div>
-<h2>Sonar rules</h2>${touchTable("rule", t.rules, (k) => html`<code>${k}</code>`)}
-<h2>Directories</h2>${touchTable("directory", t.directories)}
-<h2>Files</h2>${touchTable("file", t.files)}`;
+  const scope = t.scope === "live" ? "live runs" : "live and bench runs";
+  const body = html`<div class="stack">${pageHead(html`<h1>Touch points</h1>`, `Sonar rules, directories and files the crew worked on in ${scope}.`, segmented("/touch", t.scope))}
+${card("Sonar rules", table(touchColumns("rule", (k) => html`<code>${k}</code>`), t.rules, "Nothing touched yet."), legend([["kept", "kept"], ["rejected", "rejected"]]))}
+<section class="card">${barChart("Directories", t.directories.map((f) => ({ label: f.key, segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })))}</section>
+${card("Files", table(touchColumns("file", (k) => pathText(k, 56)), t.files, "Nothing touched yet."))}</div>`;
   return { title: "Touch points", active: "touch", body };
 }
 
 export function notFoundPage(what: string): PageParts {
-  return { title: "Not found", active: "overview", body: html`<h1>Not found</h1><p>${what}</p><p>${link("/", "Back to the overview")}</p>` };
+  const body = html`<section class="card notfound"><h1>Not found</h1><p class="muted">${what}</p><p><a class="btn" href="/">${icon("back")}Back to the overview</a></p></section>`;
+  return { title: "Not found", active: "none", body };
 }
