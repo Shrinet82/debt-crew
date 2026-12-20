@@ -16,12 +16,21 @@
  * - `GET /api/touch[?bench=1]`: `TouchPoints`. Tried, kept, rejected and lines changed per file,
  *   directory and Sonar rule.
  *
+ * - `POST /api/ask`: the only non-GET route, on only with `--chat`. Body `{ question, history? }` as JSON
+ *   (question at most 500 characters, up to 6 earlier `{ role: "user" | "assistant", text }` turns) answers
+ *   `ChatResult` from `../agents/crew-chat.ts` plus `answerHtml`: `answer`, `citations` (runs, items, prs),
+ *   `toolCalls`, `usage` (tokens, cost) and `error`. Needs a loopback Host, an Origin equal to the dashboard's
+ *   own origin (403), `Content-Type: application/json` (415) and a body of at most 16 KB (413); a bad body
+ *   answers 400, chat off 503, a question while another is being answered 429, other methods 405.
+ *
  * Unknown routes answer 404 with `{ "error": ... }`, methods other than GET and HEAD answer 405.
- * The ledger connection must be read-only; the server never writes.
+ * The ledger connection must be read-only; the server never writes, and chat only reads.
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { parseChatInput, type ChatInput, type CrewChat } from "../agents/crew-chat.js";
 import type { Ledger } from "../ledger/db.js";
+import { answerHtml, ASK_PATH, askPage, isJsonContentType, isOwnOrigin, MAX_ASK_BODY, readBody } from "./ask.js";
 import {
   buildNow,
   buildOverview,
@@ -40,6 +49,8 @@ export interface DashboardContext {
   ledger: Ledger;
   /** owner/name of the target repo for PR links, or null to show bare PR numbers. */
   repo: string | null;
+  /** The chat agent when the dashboard runs with `--chat`. */
+  chat?: CrewChat | null;
 }
 
 type Get<T> = (ctx: DashboardContext, query: URLSearchParams, id: string) => T | null;
@@ -77,7 +88,10 @@ const PAGE_ROUTES: readonly PageRoute[] = [
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
   { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q))) },
+  { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "") },
 ];
+
+const ASK_DOC = "POST only, with --chat: answers { question, history? } from the ledger through read-only tools.";
 
 const nullable = <T, R>(v: T | null, f: (v: T) => R): R | null => (v === null ? null : f(v));
 
@@ -170,7 +184,7 @@ function findRoute<R extends { path: string }>(routes: readonly R[], path: strin
 
 function handleApi(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, path: string, query: URLSearchParams): void {
   if (path === "/api") {
-    sendJson(req, res, 200, { routes: API_ROUTES.map((r) => ({ path: r.path, doc: r.doc })) });
+    sendJson(req, res, 200, { routes: [...API_ROUTES.map((r) => ({ path: r.path, doc: r.doc })), { path: ASK_PATH, doc: ASK_DOC }] });
     return;
   }
   const found = findRoute(API_ROUTES, path);
@@ -186,8 +200,69 @@ function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardCon
   else sendPage(req, res, ctx, 200, page);
 }
 
+type Refusal = readonly [status: number, error: string];
+
+function askRefusal(chat: CrewChat | null | undefined, req: IncomingMessage): Refusal | null {
+  if (req.method !== "POST") return [405, "method not allowed"];
+  if (!isLoopbackHostHeader(req.headers.host)) return [403, "host not allowed"];
+  if (!isOwnOrigin(req.headers.origin, req.headers.host)) return [403, "origin not allowed"];
+  if (!chat) return [503, "chat is off; start the dashboard with --chat"];
+  if (!isJsonContentType(req.headers["content-type"])) return [415, "content type must be application/json"];
+  return null;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The checked question, or why the request is refused. */
+async function readAsk(chat: CrewChat | null | undefined, req: IncomingMessage): Promise<Refusal | { chat: CrewChat; input: ChatInput }> {
+  const refused = askRefusal(chat, req);
+  if (refused !== null || !chat) {
+    req.resume();
+    return refused ?? [503, "chat is off"];
+  }
+  const text = await readBody(req, MAX_ASK_BODY);
+  if (text === null) return [413, `body is larger than ${MAX_ASK_BODY} bytes`];
+  const body = parseJson(text);
+  if (body === undefined) return [400, "body is not valid JSON"];
+  const input = parseChatInput(body);
+  return typeof input === "string" ? [400, input] : { chat, input };
+}
+
+async function handleAsk(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void): Promise<void> {
+  try {
+    const ask = await readAsk(ctx.chat, req);
+    if (!("chat" in ask)) {
+      const [status, error] = ask;
+      sendJson(req, res, status, { error }, status === 405 ? { allow: "POST" } : {});
+      return;
+    }
+    const pending = ask.chat.tryAsk(ask.input);
+    if (pending === null) {
+      sendJson(req, res, 429, { error: "another question is being answered; try again shortly" });
+      return;
+    }
+    const result = await pending;
+    sendJson(req, res, 200, { ...result, answerHtml: answerHtml(result.answer, result.citations, ctx.repo).value });
+  } catch (e) {
+    log(`dashboard: ${req.method} ${ASK_PATH} failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (!res.headersSent) sendJson(req, res, 500, { error: "internal error" });
+  }
+}
+
 /** Handles one request; exported for tests. */
 export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void = () => {}): void {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const path = normalizePath(url.pathname);
+  if (path === ASK_PATH) {
+    void handleAsk(ctx, req, res, log);
+    return;
+  }
   if (req.method !== "GET" && req.method !== "HEAD") {
     sendJson(req, res, 405, { error: "method not allowed" }, { allow: "GET, HEAD" });
     return;
@@ -196,8 +271,6 @@ export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: 
     sendJson(req, res, 403, { error: "host not allowed" });
     return;
   }
-  const url = new URL(req.url ?? "/", "http://localhost");
-  const path = normalizePath(url.pathname);
   try {
     if (path === "/api" || path.startsWith("/api/")) handleApi(req, res, ctx, path, url.searchParams);
     else handlePage(req, res, ctx, path, url.searchParams);

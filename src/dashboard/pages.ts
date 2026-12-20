@@ -2,6 +2,7 @@ import type {
   AttemptView,
   BenchEntry,
   EventView,
+  FinalResult,
   ItemDetail,
   NowPanel,
   Overview,
@@ -15,6 +16,7 @@ import type {
 } from "./data.js";
 import { rate } from "./data.js";
 import {
+  askHref,
   badge,
   barChart,
   fixed,
@@ -57,6 +59,8 @@ function scopeToggle(base: string, scope: Scope): SafeHtml {
     s === scope ? html`<strong>${text}</strong>` : link(s === "live" ? base : `${base}?bench=1`, text);
   return html`<p class="toggle">${opt("live", "Live runs only")}${opt("all", "Include bench runs")}</p>`;
 }
+
+const askLink = (question: string): SafeHtml => html`<p>${link(askHref(question), "Ask about this")}</p>`;
 
 const reasonCell = (code: string | null): SafeHtml => (code === null ? html`<span class="muted">–</span>` : html`<code>${code}</code>`);
 const num = <T>(head: string, cell: (row: T) => unknown): Column<T> => ({ head, cell, num: true });
@@ -162,7 +166,8 @@ const RUN_COLUMNS: Column<RunRow>[] = [
   num("tried", (r) => r.tried),
   num("kept", (r) => r.kept),
   num("rejected", (r) => r.rejected),
-  num("repaired", (r) => r.repaired),
+  num("needed repair", (r) => r.repaired),
+  num("kept after repair", (r) => r.keptAfterRepair),
   num("kept rate", (r) => pct(rate(r.kept, r.tried))),
 ];
 
@@ -172,10 +177,11 @@ export function runsPage(runs: readonly RunRow[]): PageParts {
 
 export function runPage(d: RunDetail): PageParts {
   const r = d.run;
-  const body = html`<h1>Run ${r.runId}</h1><dl class="facts">
+  const body = html`<h1>Run ${r.runId}</h1>${askLink(`What happened in run ${r.runId}?`)}<dl class="facts">
 <dt>Kind</dt><dd>${r.kind}</dd><dt>Started (UTC)</dt><dd>${time(r.startedUtc)}</dd><dt>Ended (UTC)</dt><dd>${runEnd(r)}</dd>
 <dt>Last event (UTC)</dt><dd>${time(r.lastEventUtc)}</dd>
 <dt>Tried / kept / rejected</dt><dd>${r.tried} / ${r.kept} / ${r.rejected}</dd><dt>Needed a repair</dt><dd>${r.repaired}</dd>
+<dt>Kept after repair</dt><dd>${r.keptAfterRepair}</dd>
 </dl><h2>Items (${d.items.length})</h2>${table<RunDetail["items"][number]>(
     [
       col("item", (i: RunDetail["items"][number]) => link(itemHref(i.id), i.id)),
@@ -204,10 +210,12 @@ const STEP_COLUMNS: Column<StepView>[] = [
   ]),
 ];
 
+const runCell = (runId: string | null): SafeHtml => (runId === null ? html`<span class="muted">–</span>` : link(runHref(runId), runId));
+
 function attemptSection(a: AttemptView): SafeHtml {
   const verdict = verdictBadge(a.verdict, a.verdict === null ? 1 : a.attempt);
   return html`<section class="attempt"><h3>Attempt ${a.attempt}${a.attempt > 1 ? html` ${badge("repaired", "repair")}` : ""} ${verdict}</h3>
-<dl class="facts"><dt>Reason</dt><dd>${reasonCell(a.reasonCode)}</dd><dt>PR</dt><dd>${prLink(a.prNumber, a.prUrl)}</dd>
+<dl class="facts"><dt>Worked in run</dt><dd>${runCell(a.runId)}</dd><dt>Reason</dt><dd>${reasonCell(a.reasonCode)}</dd><dt>PR</dt><dd>${prLink(a.prNumber, a.prUrl)}</dd>
 <dt>Lines changed</dt><dd>${a.linesChanged ?? "–"}</dd></dl>
 ${table(STEP_COLUMNS, a.steps, "No steps recorded.")}
 <h3>Lessons shown (${a.lessons.length})</h3>${
@@ -219,17 +227,31 @@ ${a.diff === null ? html`<p class="muted">No diff stored.</p>` : html`<details o
 </section>`;
 }
 
+/** The final verdict of an item, with the reason when it was not kept. */
+const finalCell = (f: FinalResult): SafeHtml[] => [
+  verdictBadge(f.verdict, f.attempts),
+  f.verdict === null || f.verdict === "KEEP" ? html`` : html` ${reasonCell(f.reasonCode)}`,
+];
+
+const COPY_COLUMNS: Column<ItemDetail["copies"][number]>[] = [
+  col("copy", (c) => link(itemHref(c.id), c.id)),
+  col("label", (c) => c.label ?? "–"),
+  col("arm", (c) => c.arm ?? "–"),
+  num("attempts", (c) => c.attempts),
+  col("final", finalCell),
+];
+
 export function itemPage(d: ItemDetail): PageParts {
   const i = d.item;
-  const copies = d.copies.map((c) => html`<li>${link(itemHref(c.id), c.id)} <span class="muted">${c.label ?? ""} ${c.arm ?? ""}</span></li>`);
-  const body = html`<h1>Item ${i.id}</h1><dl class="facts">
+  const o = d.original;
+  const body = html`<h1>Item ${i.id}</h1>${askLink(`What happened on item ${i.id}?`)}<dl class="facts">
 <dt>Rule</dt><dd><code>${i.ruleKey}</code></dd><dt>File</dt><dd>${i.file}</dd>
 <dt>Issue keys</dt><dd>${i.issueKeys.length === 0 ? "–" : i.issueKeys.join(", ")}</dd>
 <dt>Status</dt><dd>${i.status}</dd><dt>Severity</dt><dd>${i.severity ?? "–"}</dd>
-<dt>Run</dt><dd>${link(runHref(i.runId), i.runId)}</dd>
-${i.benchOf === null ? "" : html`<dt>Bench copy of</dt><dd>${link(itemHref(i.benchOf), i.benchOf)} <span class="muted">${i.benchLabel ?? ""} ${i.benchArm ?? ""}</span></dd>`}
+<dt>Scouted in</dt><dd>${runCell(i.scoutedIn)}</dd>
+${o === null ? "" : html`<dt>Copy of</dt><dd>${link(itemHref(o.id), o.id)} <span class="muted">${i.benchLabel ?? ""} ${i.benchArm ?? ""}</span></dd><dt>Original's final</dt><dd>${finalCell(o)}</dd>`}
 </dl>
-${d.copies.length === 0 ? "" : html`<h2>Bench copies (${d.copies.length})</h2><ul>${copies}</ul>`}
+${d.copies.length === 0 ? "" : html`<h2>Bench and repair copies (${d.copies.length})</h2>${table(COPY_COLUMNS, d.copies)}`}
 <h2>Attempts (${d.attempts.length})</h2>${d.attempts.length === 0 ? html`<p class="muted">Not tried yet.</p>` : d.attempts.map(attemptSection)}
 ${d.closeout === null ? "" : html`<h2>Closeout</h2>${table(STEP_COLUMNS, [d.closeout])}`}
 <h2>Events (${d.events.length})</h2>${eventsTable(d.events)}`;

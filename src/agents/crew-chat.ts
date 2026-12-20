@@ -1,0 +1,548 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  AgentWorkflowRunner,
+  agentStep,
+  defineTool,
+  defineWorkflow,
+  OmegaRuntime,
+  ProviderRegistry,
+  ToolRegistry,
+} from "@future-agi/omega-core";
+import type { JsonObject, JsonValue, ModelProvider, ModelRequest, ModelResponse, ToolDefinition } from "@future-agi/omega-core";
+import {
+  buildNow,
+  buildOverview,
+  buildTouchPoints,
+  getItemDetail,
+  getRunDetail,
+  listBenchmarks,
+  listEvents,
+  listItemResults,
+  listRuns,
+  runExists,
+  type ItemResult,
+  type Scope,
+} from "../dashboard/data.js";
+import { pct } from "../dashboard/html.js";
+import { getItem, type Ledger } from "../ledger/db.js";
+import { costUsd, type Prices } from "./dispatcher.js";
+
+export const MAX_QUESTION_CHARS = 500;
+export const MAX_TURN_CHARS = 1_500;
+export const MAX_HISTORY_TURNS = 6;
+export const MAX_TOOL_CALLS = 8;
+export const CHAT_TIMEOUT_MS = 60_000;
+export const MAX_TEXT_CHARS = 2_000;
+export const MAX_ROWS = 50;
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface ChatInput {
+  question: string;
+  /** Earlier turns from the page, oldest first. */
+  history: ChatTurn[];
+}
+
+export interface Citations {
+  runs: string[];
+  items: string[];
+  prs: number[];
+}
+
+export interface ToolCallRecord {
+  name: string;
+  input: JsonObject;
+}
+
+export interface ChatUsage {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export type ChatError = "tool_limit" | "timeout" | "model_error";
+
+export interface ChatResult {
+  answer: string;
+  citations: Citations;
+  toolCalls: ToolCallRecord[];
+  usage: ChatUsage;
+  /** Why the question was not answered, or null when it was. */
+  error: ChatError | null;
+}
+
+/** The read-only ledger and the repo PR links point at. */
+export interface ChatData {
+  ledger: Ledger;
+  repo: string | null;
+}
+
+export interface CrewChatDeps extends ChatData {
+  provider: ModelProvider;
+  prices: Prices;
+  timeoutMs?: number;
+  maxToolCalls?: number;
+  /** One line per question: tool calls, tokens and cost, never the question. */
+  log?: (line: string) => void;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The checked question and history from a request body, or the reason it is not valid. */
+export function parseChatInput(body: unknown): ChatInput | string {
+  if (!isRecord(body)) return "the body must be a JSON object";
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (question === "") return "question must be a non-empty string";
+  if (question.length > MAX_QUESTION_CHARS) return `question is longer than ${MAX_QUESTION_CHARS} characters`;
+  const raw = body.history ?? [];
+  if (!Array.isArray(raw)) return "history must be an array";
+  const history: ChatTurn[] = [];
+  for (const t of raw.slice(-MAX_HISTORY_TURNS)) {
+    if (!isRecord(t) || (t.role !== "user" && t.role !== "assistant") || typeof t.text !== "string") {
+      return "each history turn needs a role of user or assistant and a text";
+    }
+    history.push({ role: t.role, text: t.text.slice(0, MAX_TURN_CHARS) });
+  }
+  return { question, history };
+}
+
+function trimValue(v: unknown, cut: { any: boolean }): JsonValue {
+  if (typeof v === "string") {
+    if (v.length <= MAX_TEXT_CHARS) return v;
+    cut.any = true;
+    return `${v.slice(0, MAX_TEXT_CHARS)}… [cut; ${v.length} characters in all]`;
+  }
+  if (Array.isArray(v)) {
+    if (v.length > MAX_ROWS) cut.any = true;
+    return v.slice(0, MAX_ROWS).map((x) => trimValue(x, cut));
+  }
+  if (isRecord(v)) {
+    const out: Record<string, JsonValue> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (x === undefined) continue;
+      out[k] = trimValue(x, cut);
+      if (Array.isArray(x) && x.length > MAX_ROWS) out[`${k}Total`] = x.length;
+    }
+    return out;
+  }
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  return typeof v === "boolean" ? v : null;
+}
+
+/**
+ * A tool result for the model: `found: true`, the data with long texts and lists cut (a cut list `k` gets
+ * a `kTotal` count; a top-level list becomes `rows`), and `truncated` when anything was cut.
+ */
+export function foundResult(data: unknown): JsonObject {
+  const cut = { any: false };
+  const body = trimValue(Array.isArray(data) ? { rows: data } : data, cut);
+  const fields = isRecord(body) ? body : { value: body };
+  return { found: true, ...fields, truncated: cut.any || fields.truncated === true };
+}
+
+/** Fields that hold a share from 0 to 1. */
+const SHARE_KEYS: ReadonlySet<string> = new Set(["rate", "keptRate", "firstTryKeptRate", "finalKeptRate", "keptRateWith", "keptRateWithout"]);
+const points = (v: number): string => `${v.toFixed(1)} points`;
+
+function formatField(key: string, v: unknown, intervalAs: ((x: number) => string) | null): unknown {
+  if (typeof v === "number" && SHARE_KEYS.has(key)) return pct(v);
+  if (typeof v === "number" && key === "effect") return points(v);
+  if (key === "interval" && intervalAs !== null && isRecord(v) && typeof v.low === "number" && typeof v.high === "number") {
+    return { low: intervalAs(v.low), high: intervalAs(v.high) };
+  }
+  return formatRates(v);
+}
+
+/**
+ * The data with rates as percentage strings with one decimal (`"46.9%"`), so the model never sees a raw
+ * share. An interval beside an `effect` is in percentage points; beside a `rate` it is a share too.
+ */
+export function formatRates(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(formatRates);
+  if (!isRecord(v)) return v;
+  const intervalAs = "effect" in v ? points : "rate" in v ? pct : null;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, formatField(k, x, intervalAs)]));
+}
+
+export const notFoundResult = (what: string): JsonObject => ({ found: false, error: `not found: ${what} is not in the ledger` });
+
+interface IdSets {
+  runs: Set<string>;
+  items: Set<string>;
+  prs: Set<number>;
+}
+
+const newIdSets = (): IdSets => ({ runs: new Set(), items: new Set(), prs: new Set() });
+
+function addId(key: string, value: string, inItem: boolean, ids: IdSets): void {
+  if (key === "runId" || key === "scoutedIn") ids.runs.add(value);
+  else if (key === "itemId" || key === "benchOf" || (key === "id" && inItem)) ids.items.add(value);
+}
+
+/** Adds the run ids, item ids and PR numbers a tool result names. */
+export function collectIds(v: unknown, ids: IdSets): void {
+  if (Array.isArray(v)) {
+    for (const x of v) collectIds(x, ids);
+    return;
+  }
+  if (!isRecord(v)) return;
+  const inItem = "ruleKey" in v || "arm" in v;
+  for (const [k, x] of Object.entries(v)) {
+    if (typeof x === "string") addId(k, x, inItem, ids);
+    else if (k === "prNumber" && typeof x === "number") ids.prs.add(x);
+    else collectIds(x, ids);
+  }
+}
+
+export interface Mention {
+  start: number;
+  end: number;
+  kind: "run" | "item" | "pr";
+  id: string;
+}
+
+const SHORT_ID = 4;
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+const BEFORE = String.raw`(?<![\w./:-])`;
+const BEFORE_SHORT = String.raw`(?<=\b[Ii]tems?\s+|` + "`)";
+const AFTER = String.raw`(?![\w/:-]|\.\w)`;
+
+/** Longest first; an id under 4 characters counts only after "item " or "items " or a backtick. */
+const alternatives = (ids: readonly string[]): string =>
+  [...ids]
+    .sort((a, b) => b.length - a.length)
+    .map((id) => (id.length < SHORT_ID ? BEFORE_SHORT : BEFORE) + escapeRe(id))
+    .join("|");
+
+/** Where the text names one of the known runs, items or PRs (`#11`, `PR 11`), in order. */
+export function findMentions(text: string, known: Citations): Mention[] {
+  const parts: string[] = [];
+  if (known.runs.length > 0) parts.push(`(?<run>${alternatives(known.runs)})${AFTER}`);
+  if (known.items.length > 0) parts.push(`(?<item>${alternatives(known.items)})${AFTER}`);
+  // only digits make a PR number: `#7be65c372a` is an item id, never PR 7
+  if (known.prs.length > 0) parts.push(String.raw`(?:#|\b(?:PR|pull request) ?#?)(?<pr>\d+)(?!\w)`);
+  if (parts.length === 0) return [];
+  const prs = new Set(known.prs);
+  const out: Mention[] = [];
+  for (const m of text.matchAll(new RegExp(parts.join("|"), "g"))) {
+    const g = m.groups ?? {};
+    const start = m.index;
+    const end = start + m[0].length;
+    if (g.run !== undefined) out.push({ start, end, kind: "run", id: g.run });
+    else if (g.item !== undefined) out.push({ start, end, kind: "item", id: g.item });
+    else if (g.pr !== undefined && prs.has(Number(g.pr))) out.push({ start, end, kind: "pr", id: g.pr });
+  }
+  return out;
+}
+
+/** The ids found in tool results that the answer names. */
+export function citationsOf(answer: string, ids: IdSets): Citations {
+  const mentions = findMentions(answer, { runs: [...ids.runs], items: [...ids.items], prs: [...ids.prs] });
+  const of = (kind: Mention["kind"]): string[] => [...new Set(mentions.filter((m) => m.kind === kind).map((m) => m.id))];
+  return { runs: of("run"), items: of("item"), prs: of("pr").map(Number) };
+}
+
+type ToolInput = Record<string, unknown>;
+
+interface ToolSpec {
+  name: string;
+  description: string;
+  properties?: Record<string, JsonObject>;
+  required?: string[];
+  /** The data, or null when an id in the input is not in the ledger. */
+  run: (data: ChatData, input: ToolInput) => unknown;
+  missing?: (input: ToolInput) => string;
+}
+
+const ALL_KINDS: readonly string[] = ["night", "test"];
+const str = (input: ToolInput, key: string): string | undefined => (typeof input[key] === "string" ? input[key] : undefined);
+const scopeOf = (input: ToolInput): Scope => (input.includeBench === true ? "all" : "live");
+const limitOf = (input: ToolInput): number =>
+  typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.max(1, Math.min(MAX_ROWS, Math.floor(input.limit))) : MAX_ROWS;
+
+const BENCH_FLAG = { includeBench: { type: "boolean", description: "Also count bench (test) runs; live night runs only when absent." } };
+const RUN_ID = { type: "string", description: "A run id such as night-2026-12-01." };
+const ITEM_ID = { type: "string", description: "An item id." };
+const LIMIT = { type: "integer", minimum: 1, maximum: MAX_ROWS, description: `Most rows to return (at most ${MAX_ROWS}).` };
+
+function matchesItem(r: ItemResult, input: ToolInput): boolean {
+  const rule = str(input, "rule");
+  const file = str(input, "file");
+  const verdict = str(input, "verdict");
+  const reason = str(input, "reason");
+  return (
+    (rule === undefined || r.ruleKey === rule) &&
+    (file === undefined || r.file.includes(file)) &&
+    (verdict === undefined || (r.verdict ?? "NONE") === verdict) &&
+    (reason === undefined || r.reasonCode === reason)
+  );
+}
+
+function findItems(d: ChatData, input: ToolInput): unknown {
+  const runId = str(input, "runId");
+  const all = runId === undefined ? listItemResults(d.ledger, { kinds: ALL_KINDS }) : getRunDetail(d.ledger, runId, d.repo)?.items;
+  if (all === undefined) return null;
+  const matches = all.filter((r) => matchesItem(r, input));
+  const limit = limitOf(input);
+  return { total: matches.length, truncated: matches.length > limit, items: matches.slice(0, limit) };
+}
+
+function events(d: ChatData, input: ToolInput): unknown {
+  const runId = str(input, "runId");
+  const itemId = str(input, "itemId");
+  if (runId !== undefined && !runExists(d.ledger, runId)) return null;
+  if (itemId !== undefined && getItem(d.ledger, itemId) === undefined) return null;
+  return listEvents(d.ledger, { runId, itemId, limit: limitOf(input) });
+}
+
+const eventsMissing = (input: ToolInput): string =>
+  [input.runId === undefined ? "" : `run ${String(input.runId)}`, input.itemId === undefined ? "" : `item ${String(input.itemId)}`]
+    .filter((s) => s !== "")
+    .join(" or ");
+
+export const CHAT_TOOLS: readonly ToolSpec[] = [
+  {
+    name: "get_overview",
+    description:
+      "Live production totals: how many items were tried, kept and rejected, first-try and final kept rates, kept fixes with PRs, why fixes were rejected, and kept/rejected per night. Not for whether memory or repair works: use get_benchmarks.",
+    properties: BENCH_FLAG,
+    run: (d, i) => buildOverview(d.ledger, d.repo, scopeOf(i)),
+  },
+  {
+    name: "get_now",
+    description: "Is the crew running right now, and what is it doing: the run still going, its current item, attempt and step, and the last 50 events.",
+    run: (d) => buildNow(d.ledger),
+  },
+  {
+    name: "list_runs",
+    description:
+      "Which runs there were and how each went: every run, newest first, with kind (night = live, test = bench), tried, kept, rejected, needed-repair and kept-after-repair counts.",
+    run: (d) => listRuns(d.ledger),
+  },
+  {
+    name: "get_run",
+    description: "What happened in one run: the items it worked on, each with its final verdict in that run, reason code, attempts and PR number.",
+    properties: { runId: RUN_ID },
+    required: ["runId"],
+    run: (d, i) => getRunDetail(d.ledger, String(i.runId), d.repo),
+    missing: (i) => `run ${String(i.runId)}`,
+  },
+  {
+    name: "get_item",
+    description:
+      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events.",
+    properties: { itemId: ITEM_ID },
+    required: ["itemId"],
+    run: (d, i) => getItemDetail(d.ledger, String(i.itemId), d.repo),
+    missing: (i) => `item ${String(i.itemId)}`,
+  },
+  {
+    name: "find_items",
+    description:
+      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt.",
+    properties: {
+      runId: RUN_ID,
+      rule: { type: "string", description: "Exact Sonar rule key, such as typescript:S1854." },
+      file: { type: "string", description: "Part of the file path." },
+      verdict: { type: "string", enum: ["KEEP", "REJECT", "NONE"], description: "Final verdict; NONE for items with no outcome yet." },
+      reason: { type: "string", description: "Reason code of the final attempt, such as TEST_FAIL." },
+      limit: LIMIT,
+    },
+    run: findItems,
+    missing: (i) => `run ${String(i.runId)}`,
+  },
+  {
+    name: "get_touch_points",
+    description: "Where in the code the crew works and how well per place: tried, kept, rejected, kept rate and lines changed per file, directory and Sonar rule, most tried first.",
+    properties: BENCH_FLAG,
+    run: (d, i) => buildTouchPoints(d.ledger, scopeOf(i)),
+  },
+  {
+    name: "get_benchmarks",
+    description:
+      "Experiments: with/without memory A/B tests (kind pairs, with a verdict) and repair-replay runs (kind repair: how many failed first tries a repair attempt fixed, rate and 95% interval). Use for whether memory or repair works.",
+    run: (d) => listBenchmarks(d.ledger),
+  },
+  {
+    name: "get_events",
+    description: "What happened step by step, as logged: the newest events, newest first, of one run and/or one item, or of all runs.",
+    properties: { runId: RUN_ID, itemId: ITEM_ID, limit: LIMIT },
+    run: events,
+    missing: eventsMissing,
+  },
+];
+
+/** The tool calls, ids seen and stop reason of one question. */
+class ChatSession {
+  readonly calls: ToolCallRecord[] = [];
+  readonly ids = newIdSets();
+  stop: ChatError | null = null;
+
+  constructor(
+    private readonly data: ChatData,
+    readonly maxCalls: number,
+    private readonly onStop: () => void,
+  ) {}
+
+  halt(reason: ChatError): void {
+    if (this.stop !== null) return;
+    this.stop = reason;
+    this.onStop();
+  }
+
+  call(spec: ToolSpec, input: JsonObject): JsonObject {
+    if (this.calls.length >= this.maxCalls) {
+      this.halt("tool_limit");
+      return { found: false, error: `tool call limit of ${this.maxCalls} reached` };
+    }
+    const args = Object.fromEntries(Object.entries(input).filter(([k]) => k !== "callId"));
+    this.calls.push({ name: spec.name, input: args });
+    const result = runChatTool(this.data, spec.name, args);
+    if (result.found === true) collectIds(result, this.ids);
+    return result;
+  }
+}
+
+/** Runs one chat tool on the ledger: its trimmed result, or a not-found result for an unknown id. */
+export function runChatTool(data: ChatData, name: string, input: ToolInput = {}): JsonObject {
+  const spec = CHAT_TOOLS.find((t) => t.name === name);
+  if (spec === undefined) throw new Error(`unknown chat tool: ${name}`);
+  const result = spec.run(data, input);
+  return result === null ? notFoundResult(spec.missing?.(input) ?? name) : foundResult(formatRates(result));
+}
+
+function toTool(spec: ToolSpec, session: ChatSession): ToolDefinition {
+  return defineTool({
+    name: spec.name,
+    description: spec.description,
+    inputSchema: { type: "object", properties: spec.properties ?? {}, required: spec.required ?? [], additionalProperties: false },
+    annotations: { readOnly: true },
+    execute: (input: JsonObject) => session.call(spec, input),
+  });
+}
+
+/** Settles with `work`, or rejects with the signal's reason once it aborts. */
+function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  work.catch(() => undefined);
+  let onAbort = (): void => undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
+}
+
+function countingProvider(inner: ModelProvider, signal: AbortSignal, tally: { input: number; output: number }): ModelProvider {
+  return {
+    id: inner.id,
+    supports: inner.supports,
+    toolResultMedia: inner.toolResultMedia,
+    honorsMaxOutputTokens: inner.honorsMaxOutputTokens,
+    capabilities: inner.capabilities,
+    limits: inner.limits,
+    async generate(request: ModelRequest): Promise<ModelResponse> {
+      const response = await untilAbort(inner.generate(request), signal);
+      tally.input += response.usage?.inputTokens ?? 0;
+      tally.output += response.usage?.outputTokens ?? 0;
+      return response;
+    },
+  };
+}
+
+function loadInstructions(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return readFileSync(resolve(here, "..", "..", "prompts", "crew-chat.md"), "utf8");
+}
+
+/** The model input: earlier turns, then the question. */
+export function chatPrompt(input: ChatInput): string {
+  const earlier = input.history.map((t) => `${t.role === "user" ? "Person" : "Guide"}: ${t.text}`);
+  return [...(earlier.length === 0 ? [] : ["Earlier in this conversation:", ...earlier, ""]), `Question: ${input.question}`].join("\n");
+}
+
+async function runChat(deps: CrewChatDeps, input: ChatInput, session: ChatSession, signal: AbortSignal, tally: { input: number; output: number }): Promise<string> {
+  const provider = countingProvider(deps.provider, signal, tally);
+  const tools = new ToolRegistry({ validateInput: true });
+  for (const spec of CHAT_TOOLS) tools.register(toTool(spec, session));
+  const agent = { id: "crew-chat", name: "crew-chat", instructions: loadInstructions(), model: provider.id, tools: CHAT_TOOLS.map((t) => t.name) };
+  const workflow = defineWorkflow({ name: "crew-chat", steps: [agentStep("answer", agent, { inline: true })] });
+  const runtime = new OmegaRuntime({ providers: new ProviderRegistry().register(provider), tools, maxTurns: session.maxCalls });
+  const runner = new AgentWorkflowRunner({ runtime, journal: false });
+  const out = await untilAbort(runner.run(workflow.workflow, { input: chatPrompt(input), signal }), signal);
+  if (out.status !== "succeeded") throw new Error(`chat workflow ${out.status}`);
+  return (typeof out.output === "string" ? out.output : JSON.stringify(out.output)).trim();
+}
+
+function errorAnswer(error: ChatError, maxCalls: number, timeoutMs: number): string {
+  if (error === "tool_limit") return `I stopped: answering needed more than ${maxCalls} ledger lookups. Try a narrower question.`;
+  if (error === "timeout") return `I stopped: answering took longer than ${Math.round(timeoutMs / 1000)} seconds. Try again or ask a narrower question.`;
+  return "I could not answer: the model call failed or gave no answer. Try again later.";
+}
+
+/** Answers one question with the read-only tools; never throws, and a stopped run gets an error answer. */
+export async function askCrew(deps: CrewChatDeps, input: ChatInput): Promise<ChatResult> {
+  const maxCalls = deps.maxToolCalls ?? MAX_TOOL_CALLS;
+  const timeoutMs = deps.timeoutMs ?? CHAT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const session = new ChatSession(deps, maxCalls, () => controller.abort(new Error("chat stopped")));
+  const tally = { input: 0, output: 0 };
+  const timer = setTimeout(() => session.halt("timeout"), timeoutMs);
+  let answer = "";
+  try {
+    answer = await runChat(deps, input, session, controller.signal, tally);
+  } catch {
+    // Omega's last turn has tools off; a model still calling tools after the cap ends the run here
+    if (session.calls.length >= maxCalls) session.halt("tool_limit");
+  } finally {
+    clearTimeout(timer);
+  }
+  const error = session.stop ?? (answer === "" ? "model_error" : null);
+  return {
+    answer: error === null ? answer : errorAnswer(error, maxCalls, timeoutMs),
+    citations: error === null ? citationsOf(answer, session.ids) : { runs: [], items: [], prs: [] },
+    toolCalls: session.calls,
+    usage: { inputTokens: tally.input, outputTokens: tally.output, costUsd: costUsd(deps.prices, tally.input, tally.output) },
+    error,
+  };
+}
+
+/** The journal line for one question: tool calls, tokens and cost, without the question. */
+export function chatLogLine(r: ChatResult): string {
+  const tools = r.toolCalls.map((c) => c.name).join(",") || "none";
+  return `ask: tools=${tools} calls=${r.toolCalls.length} inputTokens=${r.usage.inputTokens} outputTokens=${r.usage.outputTokens} costUsd=${r.usage.costUsd.toFixed(6)} error=${r.error ?? "none"}`;
+}
+
+/** The chat of one dashboard server: one question at a time. */
+export class CrewChat {
+  private running = false;
+
+  constructor(readonly deps: CrewChatDeps) {}
+
+  get modelId(): string {
+    return this.deps.provider.id;
+  }
+
+  get busy(): boolean {
+    return this.running;
+  }
+
+  /** The answer, or null while another question is still being answered. */
+  tryAsk(input: ChatInput): Promise<ChatResult> | null {
+    if (this.running) return null;
+    this.running = true;
+    return askCrew(this.deps, input)
+      .then((r) => {
+        this.deps.log?.(chatLogLine(r));
+        return r;
+      })
+      .finally(() => {
+        this.running = false;
+      });
+  }
+}
