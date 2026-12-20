@@ -25,6 +25,7 @@ import {
   type ItemResult,
   type Scope,
 } from "../dashboard/data.js";
+import { pct } from "../dashboard/html.js";
 import { getItem, type Ledger } from "../ledger/db.js";
 import { costUsd, type Prices } from "./dispatcher.js";
 
@@ -144,6 +145,30 @@ export function foundResult(data: unknown): JsonObject {
   return { found: true, ...fields, truncated: cut.any || fields.truncated === true };
 }
 
+/** Fields that hold a share from 0 to 1. */
+const SHARE_KEYS: ReadonlySet<string> = new Set(["rate", "keptRate", "firstTryKeptRate", "finalKeptRate", "keptRateWith", "keptRateWithout"]);
+const points = (v: number): string => `${v.toFixed(1)} points`;
+
+function formatField(key: string, v: unknown, intervalAs: ((x: number) => string) | null): unknown {
+  if (typeof v === "number" && SHARE_KEYS.has(key)) return pct(v);
+  if (typeof v === "number" && key === "effect") return points(v);
+  if (key === "interval" && intervalAs !== null && isRecord(v) && typeof v.low === "number" && typeof v.high === "number") {
+    return { low: intervalAs(v.low), high: intervalAs(v.high) };
+  }
+  return formatRates(v);
+}
+
+/**
+ * The data with rates as percentage strings with one decimal (`"46.9%"`), so the model never sees a raw
+ * share. An interval beside an `effect` is in percentage points; beside a `rate` it is a share too.
+ */
+export function formatRates(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(formatRates);
+  if (!isRecord(v)) return v;
+  const intervalAs = "effect" in v ? points : "rate" in v ? pct : null;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, formatField(k, x, intervalAs)]));
+}
+
 export const notFoundResult = (what: string): JsonObject => ({ found: false, error: `not found: ${what} is not in the ledger` });
 
 interface IdSets {
@@ -155,7 +180,7 @@ interface IdSets {
 const newIdSets = (): IdSets => ({ runs: new Set(), items: new Set(), prs: new Set() });
 
 function addId(key: string, value: string, inItem: boolean, ids: IdSets): void {
-  if (key === "runId") ids.runs.add(value);
+  if (key === "runId" || key === "scoutedIn") ids.runs.add(value);
   else if (key === "itemId" || key === "benchOf" || (key === "id" && inItem)) ids.items.add(value);
 }
 
@@ -199,7 +224,8 @@ export function findMentions(text: string, known: Citations): Mention[] {
   const parts: string[] = [];
   if (known.runs.length > 0) parts.push(`(?<run>${alternatives(known.runs)})${AFTER}`);
   if (known.items.length > 0) parts.push(`(?<item>${alternatives(known.items)})${AFTER}`);
-  if (known.prs.length > 0) parts.push(String.raw`(?:#|\b(?:PR|pull request) ?#?)(?<pr>\d+)(?!\d)`);
+  // only digits make a PR number: `#7be65c372a` is an item id, never PR 7
+  if (known.prs.length > 0) parts.push(String.raw`(?:#|\b(?:PR|pull request) ?#?)(?<pr>\d+)(?!\w)`);
   if (parts.length === 0) return [];
   const prs = new Set(known.prs);
   const out: Mention[] = [];
@@ -282,19 +308,25 @@ const eventsMissing = (input: ToolInput): string =>
 export const CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: "get_overview",
-    description: "Totals and rates (tried, kept, rejected, first-try and final kept rate), kept fixes with PRs, rejection reasons, and kept/rejected per night.",
+    description:
+      "Live production totals: how many items were tried, kept and rejected, first-try and final kept rates, kept fixes with PRs, why fixes were rejected, and kept/rejected per night. Not for whether memory or repair works: use get_benchmarks.",
     properties: BENCH_FLAG,
     run: (d, i) => buildOverview(d.ledger, d.repo, scopeOf(i)),
   },
   {
     name: "get_now",
-    description: "Whether the crew looks alive, the run still going with its current item, attempt and step, and the last 50 events.",
+    description: "Is the crew running right now, and what is it doing: the run still going, its current item, attempt and step, and the last 50 events.",
     run: (d) => buildNow(d.ledger),
   },
-  { name: "list_runs", description: "Every run, newest first, with tried, kept, rejected and repaired counts.", run: (d) => listRuns(d.ledger) },
+  {
+    name: "list_runs",
+    description:
+      "Which runs there were and how each went: every run, newest first, with kind (night = live, test = bench), tried, kept, rejected, needed-repair and kept-after-repair counts.",
+    run: (d) => listRuns(d.ledger),
+  },
   {
     name: "get_run",
-    description: "One run and its items with final verdict, reason code and PR number.",
+    description: "What happened in one run: the items it worked on, each with its final verdict in that run, reason code, attempts and PR number.",
     properties: { runId: RUN_ID },
     required: ["runId"],
     run: (d, i) => getRunDetail(d.ledger, String(i.runId), d.repo),
@@ -302,7 +334,8 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   },
   {
     name: "get_item",
-    description: "One item: rule, file, and per attempt its steps, check output tails, diff, lessons shown, verdict and PR; its closeout and events.",
+    description:
+      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events.",
     properties: { itemId: ITEM_ID },
     required: ["itemId"],
     run: (d, i) => getItemDetail(d.ledger, String(i.itemId), d.repo),
@@ -310,7 +343,8 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   },
   {
     name: "find_items",
-    description: "Items matching every filter given, each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt.",
+    description:
+      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt.",
     properties: {
       runId: RUN_ID,
       rule: { type: "string", description: "Exact Sonar rule key, such as typescript:S1854." },
@@ -324,14 +358,19 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   },
   {
     name: "get_touch_points",
-    description: "Tried, kept, rejected and lines changed per file, directory and Sonar rule, most tried first.",
+    description: "Where in the code the crew works and how well per place: tried, kept, rejected, kept rate and lines changed per file, directory and Sonar rule, most tried first.",
     properties: BENCH_FLAG,
     run: (d, i) => buildTouchPoints(d.ledger, scopeOf(i)),
   },
-  { name: "get_benchmarks", description: "Every benchmark label with its kind and summary.", run: (d) => listBenchmarks(d.ledger) },
+  {
+    name: "get_benchmarks",
+    description:
+      "Experiments: with/without memory A/B tests (kind pairs, with a verdict) and repair-replay runs (kind repair: how many failed first tries a repair attempt fixed, rate and 95% interval). Use for whether memory or repair works.",
+    run: (d) => listBenchmarks(d.ledger),
+  },
   {
     name: "get_events",
-    description: "The newest events, newest first, of one run and/or one item, or of all runs.",
+    description: "What happened step by step, as logged: the newest events, newest first, of one run and/or one item, or of all runs.",
     properties: { runId: RUN_ID, itemId: ITEM_ID, limit: LIMIT },
     run: events,
     missing: eventsMissing,
@@ -374,7 +413,7 @@ export function runChatTool(data: ChatData, name: string, input: ToolInput = {})
   const spec = CHAT_TOOLS.find((t) => t.name === name);
   if (spec === undefined) throw new Error(`unknown chat tool: ${name}`);
   const result = spec.run(data, input);
-  return result === null ? notFoundResult(spec.missing?.(input) ?? name) : foundResult(result);
+  return result === null ? notFoundResult(spec.missing?.(input) ?? name) : foundResult(formatRates(result));
 }
 
 function toTool(spec: ToolSpec, session: ChatSession): ToolDefinition {

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CrewChat } from "../src/agents/crew-chat.js";
-import { EXIT_CONFIG } from "../src/config.js";
+import { configSchema, EXIT_CONFIG } from "../src/config.js";
 import { answerHtml, isJsonContentType, isOwnOrigin } from "../src/dashboard/ask.js";
 import { parseDashboardArgs, readChatModels, runDashboardCli, type RunningDashboard } from "../src/dashboard/cli.js";
 import { openReadOnlyLedger } from "../src/dashboard/data.js";
@@ -214,8 +214,10 @@ describe("dashboard CLI with --chat", () => {
   it("exits with EXIT_CONFIG when a field is missing or the provider is not supported", async () => {
     config({ agent: "bedrock:m" });
     err.length = 0;
-    expect(await runDashboardCli(options(["--port", "0", "--config", "cfg.json", "--chat"]))).toEqual({ exitCode: EXIT_CONFIG });
-    expect(err.join("")).toContain("models.prices");
+    expect(readChatModels(join(seeded.dir, "cfg.json"))).toEqual({ agent: "bedrock:m", prices: configSchema.shape.models.parse(undefined).prices });
+    const started = await runDashboardCli(options(["--port", "0", "--config", "cfg.json", "--chat"]));
+    expect(started).not.toHaveProperty("exitCode");
+    await (started as RunningDashboard).close();
     config({ agent: "openai:x", prices: { inputPerMillion: 1, outputPerMillion: 2 } });
     const real = { ...options(["--port", "0", "--config", "cfg.json", "--chat"], { AWS_SECRET_ACCESS_KEY: "s3cr3t-value" }), makeProvider: undefined };
     expect(await runDashboardCli(real)).toEqual({ exitCode: EXIT_CONFIG });

@@ -75,6 +75,12 @@ export const configSchema = z.object({
           outputPerMillion: z.number().nonnegative().default(0.24),
         })
         .default({ inputPerMillion: 0.06, outputPerMillion: 0.24 }),
+      /** The dashboard chat's model; `agent` when absent. */
+      chat: str.optional(),
+      /** The prices of `chat`; `prices` when absent. */
+      chatPrices: z
+        .object({ inputPerMillion: z.number().nonnegative(), outputPerMillion: z.number().nonnegative() })
+        .optional(),
     })
     .default({
       agent: "bedrock:amazon.nova-lite-v1:0",

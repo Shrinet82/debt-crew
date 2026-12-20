@@ -291,6 +291,8 @@ export interface RunRow {
   rejected: number;
   /** Items that needed a repair attempt. */
   repaired: number;
+  /** Items whose final attempt is KEEP after more than one attempt. */
+  keptAfterRepair: number;
 }
 
 export const groupOfKind = (kind: string): RunRow["group"] =>
@@ -309,6 +311,7 @@ function toRunRow(run: RawRun, activity: RunActivity | undefined, results: reado
     kept: t.kept,
     rejected: t.rejected,
     repaired: t.neededRepair,
+    keptAfterRepair: t.repairedKept,
   };
 }
 
@@ -592,6 +595,8 @@ export interface LessonView {
 
 export interface AttemptView {
   attempt: number;
+  /** The run that worked this attempt (not the scout run), or null when no run recorded it yet. */
+  runId: string | null;
   verdict: string | null;
   reasonCode: string | null;
   prNumber: number | null;
@@ -603,10 +608,20 @@ export interface AttemptView {
   lessons: LessonView[];
 }
 
+/** The final result of an item: its last attempt with an outcome; attempts 0 when none. */
+export interface FinalResult {
+  verdict: string | null;
+  reasonCode: string | null;
+  attempts: number;
+}
+
 export interface ItemDetail {
   item: {
     id: string;
+    /** The run of its final attempt; when not tried yet, the run that last took it up, else the scout run. */
     runId: string;
+    /** The run that found the item; it did not work on it. */
+    scoutedIn: string;
     ruleKey: string;
     file: string;
     issueKeys: string[];
@@ -616,8 +631,10 @@ export interface ItemDetail {
     benchLabel: string | null;
     benchArm: string | null;
   };
-  /** Bench copies made from this item. */
-  copies: { id: string; label: string | null; arm: string | null }[];
+  /** Bench and repair copies made from this item, with their final results. */
+  copies: ({ id: string; label: string | null; arm: string | null } & FinalResult)[];
+  /** For a copy: the item it was copied from, with its final result. */
+  original: ({ id: string } & FinalResult) | null;
   attempts: AttemptView[];
   closeout: StepView | null;
   events: EventView[];
@@ -635,7 +652,22 @@ function lessonsShown(ledger: Ledger, itemId: string, attempt: number): LessonVi
   });
 }
 
-function attemptView(ledger: Ledger, itemId: string, attempt: number, repo: string | null): AttemptView {
+export function finalResult(results: readonly AttemptResult[] | undefined): FinalResult {
+  const last = results?.at(-1);
+  return { verdict: last?.verdict ?? null, reasonCode: last?.reasonCode ?? null, attempts: last?.attempt ?? 0 };
+}
+
+/** The run of the attempt's outcome, else of its latest item event. */
+function attemptRunId(ledger: Ledger, itemId: string, attempt: number, results: readonly AttemptResult[]): string | null {
+  const fromOutcome = results.find((a) => a.attempt === attempt)?.runId;
+  if (fromOutcome !== undefined) return fromOutcome;
+  const event = ledger.db
+    .prepare("SELECT run_id AS runId FROM events WHERE item_id = ? AND attempt = ? AND run_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+    .get(itemId, attempt) as { runId: string } | undefined;
+  return event?.runId ?? null;
+}
+
+function attemptView(ledger: Ledger, itemId: string, attempt: number, repo: string | null, results: readonly AttemptResult[]): AttemptView {
   const o = ledger.db
     .prepare("SELECT verdict, reason_code, pr_number, lines_changed, diff FROM outcomes WHERE item_id = ? AND attempt = ?")
     .get(itemId, attempt) as
@@ -644,6 +676,7 @@ function attemptView(ledger: Ledger, itemId: string, attempt: number, repo: stri
   const prNumber = o?.pr_number ?? null;
   return {
     attempt,
+    runId: attemptRunId(ledger, itemId, attempt, results),
     verdict: o?.verdict ?? null,
     reasonCode: o?.reason_code ?? null,
     prNumber,
@@ -671,10 +704,14 @@ export function getItemDetail(ledger: Ledger, itemId: string, repo: string | nul
     .all(itemId) as { id: string; label: string | null; arm: string | null }[];
   const closeout = getStep(ledger, { itemId, attempt: 0, step: "closeout" });
   const events = ledger.db.prepare(`SELECT ${EVENT_COLUMNS} FROM events WHERE item_id = ? ORDER BY id`).all(itemId) as RawEvent[];
+  const results = attemptResultsByItem(ledger);
+  const own = results.get(itemId) ?? [];
+  const latestRun = listWorkedItems(ledger).findLast((w) => w.itemId === itemId)?.runId;
   return {
     item: {
       id: item.id,
-      runId: item.runId,
+      runId: own.at(-1)?.runId ?? latestRun ?? item.runId,
+      scoutedIn: item.runId,
       ruleKey: item.ruleKey,
       file: item.file,
       issueKeys: item.issueKeys,
@@ -684,8 +721,9 @@ export function getItemDetail(ledger: Ledger, itemId: string, repo: string | nul
       benchLabel: item.benchLabel,
       benchArm: item.benchArm,
     },
-    copies,
-    attempts: attempts.map((a) => attemptView(ledger, itemId, a, repo)),
+    copies: copies.map((c) => ({ ...c, ...finalResult(results.get(c.id)) })),
+    original: item.benchOf === null ? null : { id: item.benchOf, ...finalResult(results.get(item.benchOf)) },
+    attempts: attempts.map((a) => attemptView(ledger, itemId, a, repo, own)),
     closeout: closeout ? toStepView(closeout) : null,
     events: events.map(toEventView),
   };

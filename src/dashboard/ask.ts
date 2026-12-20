@@ -118,7 +118,8 @@ const ASK_SCRIPT = `
 export function askPage(model: string | null, prefill: string): PageParts {
   if (model === null) {
     const body = html`<h1>Ask the crew</h1><p>Chat is off. Start the dashboard with <code>npm run dashboard -- --chat</code> to turn it on.
-It needs the AWS credentials of the Bedrock model in the environment, and <code>models.agent</code> and <code>models.prices</code> in the config file.</p>`;
+It needs the AWS credentials of the Bedrock model in the environment. It uses <code>models.chat</code> and <code>models.chatPrices</code> from the config file,
+else <code>models.agent</code> and <code>models.prices</code> (with the crew's defaults).</p>`;
     return { title: "Ask", active: "ask", body };
   }
   const body = html`<h1>Ask the crew</h1>

@@ -53,7 +53,12 @@
     ]
   },
   "models": {
-    "agent": "bedrock:amazon.nova-lite-v1:0"
+    "agent": "bedrock:amazon.nova-lite-v1:0",
+    "chat": "bedrock:amazon.nova-pro-v1:0",
+    "chatPrices": {
+      "inputPerMillion": 0.8,
+      "outputPerMillion": 3.2
+    }
   },
   "memory": {
     "lessons": "promoted"

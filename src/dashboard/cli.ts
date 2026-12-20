@@ -6,7 +6,7 @@ import type { ModelProvider } from "@future-agi/omega-core";
 import { z } from "zod";
 import { CrewChat } from "../agents/crew-chat.js";
 import type { Prices } from "../agents/dispatcher.js";
-import { EXIT_CONFIG, formatIssues, type Env } from "../config.js";
+import { configSchema, EXIT_CONFIG, formatIssues, type Env, type FileConfig } from "../config.js";
 import { closeLedger } from "../ledger/db.js";
 import { createAgentModel } from "../models.js";
 import { dataDirOf } from "../night.js";
@@ -52,19 +52,22 @@ export function parseDashboardArgs(argv: readonly string[]): DashboardArgs | nul
   };
 }
 
+/** The chat's model spec (in `agent`, so it fits `createAgentModel`) and its prices. */
 export interface ChatModels {
   agent: string;
   prices: Prices;
 }
 
-const chatConfigSchema = z.object({
-  models: z.object({
-    agent: z.string().min(1),
-    prices: z.object({ inputPerMillion: z.number().nonnegative(), outputPerMillion: z.number().nonnegative() }),
-  }),
+/** Only the `models` block of the crew's config schema, with the same defaults. */
+const chatConfigSchema = z.object({ models: configSchema.shape.models });
+
+/** `models.chat` and `models.chatPrices`, else `models.agent` and `models.prices`. */
+export const chatModelsOf = (models: FileConfig["models"]): ChatModels => ({
+  agent: models.chat ?? models.agent,
+  prices: models.chatPrices ?? models.prices,
 });
 
-/** `models.agent` and `models.prices` of a config file, or what is wrong; no tokens are needed or read. */
+/** The chat model and prices of a config file (schema defaults applied), or what is wrong; no tokens are needed or read. */
 export function readChatModels(path: string): ChatModels | string {
   let raw: unknown;
   try {
@@ -73,7 +76,7 @@ export function readChatModels(path: string): ChatModels | string {
     return `cannot read config ${path}: ${e instanceof Error ? e.message : String(e)}`;
   }
   const parsed = chatConfigSchema.safeParse(raw);
-  return parsed.success ? parsed.data.models : `--chat needs in ${path}:\n${formatIssues(parsed.error.issues).join("\n")}`;
+  return parsed.success ? chatModelsOf(parsed.data.models) : `--chat needs in ${path}:\n${formatIssues(parsed.error.issues).join("\n")}`;
 }
 
 export const urlOf = (host: string, port: number): string => `http://${host.includes(":") ? `[${host}]` : host}:${port}/`;
@@ -113,7 +116,7 @@ function chatProvider(configPath: string, o: DashboardCliOptions): { provider: M
     const provider = (o.makeProvider ?? ((m, env) => createAgentModel({ models: m }, env)))(models, o.env);
     return { provider, prices: models.prices };
   } catch (e) {
-    return `--chat cannot use models.agent ${models.agent}: ${e instanceof Error ? e.message : String(e)}`;
+    return `--chat cannot use model ${models.agent}: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
