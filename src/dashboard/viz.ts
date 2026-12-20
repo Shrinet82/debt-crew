@@ -1,5 +1,5 @@
 import type { StepView } from "./data.js";
-import { attr, html, segmentTotal, type SafeHtml, type Segment, type Tone } from "./html.js";
+import { attr, html, pct, segmentTotal, type SafeHtml, type Segment, type Tone } from "./html.js";
 
 /** Text cut in the middle to at most `max` characters, keeping more of the end (the file name). */
 export function middle(text: string, max = 40): string {
@@ -90,6 +90,49 @@ export function intervalBar(s: IntervalSpec): SafeHtml {
   return html`<svg class="ival" viewBox="0 0 100 14" preserveAspectRatio="none" role="img" aria-label="${s.label}"><title>${s.label}</title><rect class="track" y="5" width="100" height="4"/>${band}${zero}${point}</svg>`;
 }
 
+type Anchor = "start" | "middle" | "end";
+
+/** Labels this close to a track end are anchored to that end so they stay inside. */
+const EDGE_SHARE = 0.08;
+const anchorAt = (v: number, preferred: Anchor): Anchor => {
+  if (v < EDGE_SHARE) return "start";
+  return v > 1 - EDGE_SHARE ? "end" : preferred;
+};
+/** A share as an SVG x position, so the figure stretches while its text keeps its size. */
+const xPct = (v: number): string => `${n1(scaled(v, 1))}%`;
+
+const AXIS_SHARES: readonly [number, Anchor][] = [
+  [0, "start"],
+  [0.5, "middle"],
+  [1, "end"],
+];
+
+/**
+ * A full-width 0 to 100% track for a share: the interval as a faint band with its ends labelled under it,
+ * the point as a mark labelled above it, and 0%, 50% and 100% under the track.
+ */
+export function intervalFigure(s: Omit<IntervalSpec, "min" | "max">): SafeHtml {
+  const text = (v: number, y: number, anchor: Anchor, words: string, cls = ""): SafeHtml =>
+    html`<text${attr("class", cls === "" ? null : cls)} x="${xPct(v)}" y="${y}" text-anchor="${anchorAt(v, anchor)}">${words}</text>`;
+  const hasBand = s.low !== null && s.high !== null;
+  const band =
+    s.low === null || s.high === null
+      ? ""
+      : html`<rect class="band" x="${xPct(s.low)}" y="16" width="${xPct(s.high - s.low)}" height="10"/>${text(s.low, 40, "end", pct(s.low))}${text(s.high, 40, "start", pct(s.high))}`;
+  const point =
+    s.point === null
+      ? ""
+      : html`<rect class="pt" x="${xPct(s.point)}" y="14" width="2" height="14" transform="translate(-1 0)"/>${text(s.point, 10, "middle", pct(s.point), "pv")}`;
+  const axis = AXIS_SHARES.map(([v, anchor]) => text(v, hasBand ? 56 : 42, anchor, pct(v, 0), "axis"));
+  return html`<svg class="ivfig" role="img" aria-label="${s.label}"><title>${s.label}</title><rect class="track" y="19" width="100%" height="4"/>${band}${point}${axis}</svg>`;
+}
+
+/** The two kept rates of a with/without pair on one line, such as `85.0 vs 95.0%`. */
+export function vsLabel(withRate: number | null, withoutRate: number | null): string {
+  if (withRate === null) return `n/a vs ${pct(withoutRate)}`;
+  return withoutRate === null ? `${pct(withRate)} vs n/a` : `${(withRate * 100).toFixed(1)} vs ${pct(withoutRate)}`;
+}
+
 const DOT_WIDTH = 200;
 const DOT_PAD = 6;
 
@@ -103,6 +146,8 @@ export function dotPair(withRate: number | null, withoutRate: number | null, lab
 
 const MINUTE = 60_000;
 const AXIS_STEPS = [15, 30, 60, 120, 180, 360].map((m) => m * MINUTE);
+/** `HH:MM` UTC. */
+const hhmm = (ms: number): string => new Date(ms).toISOString().slice(11, 16);
 const MAX_AXIS_TICKS = 8;
 
 export interface AxisTick {
@@ -117,7 +162,7 @@ export function axisTicks(startMs: number, endMs: number): AxisTick[] {
   const step = AXIS_STEPS.find((s) => (endMs - startMs) / s <= MAX_AXIS_TICKS) ?? AXIS_STEPS.at(-1)!;
   const out: AxisTick[] = [];
   for (let t = Math.ceil(startMs / step) * step; t <= endMs && out.length < MAX_AXIS_TICKS + 1; t += step) {
-    out.push({ ms: t, label: new Date(t).toISOString().slice(11, 16) });
+    out.push({ ms: t, label: hhmm(t) });
   }
   return out;
 }
@@ -131,20 +176,72 @@ export interface TimelineTick {
 
 const TL_WIDTH = 1000;
 const TL_PAD = 12;
-const TL_BASE = 34;
+const TL_TOP = 6;
+const TICK_WIDTH = 2;
+const TICK_HEIGHT = 28;
+/** The gap between rows of ticks; with TICK_WIDTH it also sets TICK_MIN_GAP. */
+const TICK_ROW_GAP = 1;
+/** Ticks closer than this would touch or overlap: they go to another row. */
+export const TICK_MIN_GAP = TICK_WIDTH + TICK_ROW_GAP;
+export const TICK_MAX_ROWS = 3;
+/** Round axis labels this close to an end would collide with the start or end time there. */
+const EDGE_LABEL_ROOM = 60;
 
-/** A horizontal strip over a run: one linked tick per decision at its time, an hour axis under it. */
+/**
+ * A row for each x (in input order), 0 the row on the axis: the lowest row whose last tick is at least
+ * `minGap` to the left; when every row is that close, the row whose last tick is furthest away.
+ */
+export function tickRows(xs: readonly number[], maxRows = TICK_MAX_ROWS, minGap = TICK_MIN_GAP): number[] {
+  const lastX: number[] = [];
+  const rows: number[] = xs.map(() => 0);
+  const order = xs.map((x, i) => ({ x, i })).sort((a, b) => a.x - b.x);
+  for (const { x, i } of order) {
+    let row = lastX.findIndex((l) => x - l >= minGap);
+    if (row === -1) row = lastX.length < maxRows ? lastX.length : lastX.indexOf(Math.min(...lastX));
+    lastX[row] = x;
+    rows[i] = row;
+  }
+  return rows;
+}
+
+/**
+ * A horizontal strip over a run: one linked tick per decision, ending at its time, stacked in up to three rows
+ * where ticks would overlap; an hour axis under it with the run's start and end times at its ends.
+ */
 export function timeline(ticks: readonly TimelineTick[], startMs: number, endMs: number): SafeHtml {
   const span = endMs - startMs;
   const x = (ms: number): number => TL_PAD + (span > 0 ? ((ms - startMs) / span) * (TL_WIDTH - 2 * TL_PAD) : (TL_WIDTH - 2 * TL_PAD) / 2);
-  const labelX = (ms: number): string => n1(Math.min(TL_WIDTH - 24, Math.max(24, x(ms))));
-  const axis = axisTicks(startMs, endMs).map(
-    (a) => html`<line class="grid" x1="${n1(x(a.ms))}" x2="${n1(x(a.ms))}" y1="${TL_BASE}" y2="${TL_BASE + 5}"/><text class="axis" x="${labelX(a.ms)}" y="54" text-anchor="middle">${a.label}</text>`,
-  );
-  const marks = ticks.map(
-    (t) => html`<a href="${t.href}"><rect class="tick ${t.tone}" x="${n1(x(t.ms) - 2)}" y="8" width="4" height="26" rx="1"><title>${t.title}</title></rect></a>`,
-  );
-  return html`<svg class="tl" viewBox="0 0 ${TL_WIDTH} 60" role="group" aria-label="Night timeline: ${ticks.length} decisions"><line class="base" x1="${TL_PAD}" x2="${TL_WIDTH - TL_PAD}" y1="${TL_BASE}" y2="${TL_BASE}"/>${axis}${marks}</svg>`;
+  const rows = tickRows(ticks.map((t) => x(t.ms)));
+  const pitch = TICK_HEIGHT + TICK_ROW_GAP;
+  const base = TL_TOP + Math.max(1, ...rows.map((r) => r + 1)) * pitch - TICK_ROW_GAP;
+  const labelY = base + 20;
+  const nearEnd = (ax: number): boolean => span > 0 && (ax - TL_PAD < EDGE_LABEL_ROOM || TL_WIDTH - TL_PAD - ax < EDGE_LABEL_ROOM);
+  const axis = axisTicks(startMs, endMs).map((a) => {
+    const ax = n1(x(a.ms));
+    const label = nearEnd(x(a.ms)) ? "" : html`<text class="axis" x="${ax}" y="${labelY}" text-anchor="middle">${a.label}</text>`;
+    return html`<line class="grid" x1="${ax}" x2="${ax}" y1="${base}" y2="${base + 5}"/>${label}`;
+  });
+  const ends =
+    span > 0
+      ? html`<text class="axis edge" x="${TL_PAD}" y="${labelY}" text-anchor="start">${hhmm(startMs)}</text><text class="axis edge" x="${TL_WIDTH - TL_PAD}" y="${labelY}" text-anchor="end">${hhmm(endMs)}</text>`
+      : "";
+  const marks = ticks.map((t, i) => {
+    const y = base - ((rows[i] ?? 0) + 1) * pitch + TICK_ROW_GAP;
+    return html`<a href="${t.href}"><rect class="tick ${t.tone}" x="${n1(x(t.ms) - TICK_WIDTH)}" y="${y}" width="${TICK_WIDTH}" height="${TICK_HEIGHT}" rx="0.5"><title>${t.title}</title></rect></a>`;
+  });
+  return html`<svg class="tl" viewBox="0 0 ${TL_WIDTH} ${labelY + 6}" role="group" aria-label="Night timeline: ${ticks.length} decisions"><line class="base" x1="${TL_PAD}" x2="${TL_WIDTH - TL_PAD}" y1="${base}" y2="${base}"/>${axis}${ends}${marks}</svg>`;
+}
+
+/** Decisions with a gap after the last one of at least this long read as idle. */
+const IDLE_MS = 15 * MINUTE;
+
+/** When the decisions happened, such as `17 decisions between 19:41 and 20:15 UTC, then idle until 01:05`. */
+export function timelineCaption(tickMs: readonly number[], endMs: number): string {
+  if (tickMs.length === 0) return "";
+  const first = Math.min(...tickMs);
+  const last = Math.max(...tickMs);
+  const when = tickMs.length === 1 ? `1 decision at ${hhmm(first)} UTC` : `${tickMs.length} decisions between ${hhmm(first)} and ${hhmm(last)} UTC`;
+  return endMs - last >= IDLE_MS ? `${when}, then idle until ${hhmm(endMs)}` : when;
 }
 
 /** The attempt steps in order, with their short labels. */

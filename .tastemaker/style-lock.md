@@ -8,6 +8,7 @@
 - **Thesis:** "a well-kept logbook." The night's result is the loudest thing on screen. Everything else is quiet and exact. Amber-brown is the brand and marks the repair loop.
 - **Palette:** tastemaker `generate_palette.py --mood warm --mode light --seed 88` (split-complementary, base hue 59, accent hue 209), plus hand-checked status and muted tones.
 - **User decision (2026-12-21):** "No, not dark. Warm and linear." A dark draft was rejected.
+- **User decision (2026-12-21):** the green/red data bars were rejected and **amber shades only** was chosen. The user likes the benchmark charts (interval bars, dot plot).
 
 ## Color contract (light only, no dark mode)
 | role | hex | use |
@@ -27,6 +28,13 @@ Legal pairings (checked with `check_contrast.py --matrix`):
 - **Text-safe (≥4.5):** text, muted, ok, fail and primary on bg; text, muted, ok and fail on surface; on-primary on primary, ok, fail and accent fills; accent on bg.
 - **UI-safe only (3–4.5):** primary or accent on surface (no small text there); any status colour on border.
 - **Status chips:** a tinted fill (the status colour at 10–12% alpha over bg), with the status colour as text, plus a 1px border at 30% alpha. Never a status colour as the only signal: always add a word or an icon.
+
+## Data encoding (amber only, chosen by the user)
+- **kept:** solid amber `#a55d12` (4.82:1 on bg).
+- **rejected:** pale amber fill `#f1d9c2` with a 1px edge `#b07848` (the edge is 3.57:1 on bg, so the shape stays visible).
+- **kept after repair:** amber diagonal stripes (an SVG `<pattern>`: `#a55d12` stripes on `#f1d9c2`).
+- Every chart has a legend with words. A colour is never the only signal: chips always carry the word.
+- `ok` and `fail` are only used for system state (live dot, errors), not for verdict bars or chips.
 
 ## Type
 - No web fonts (CSP).

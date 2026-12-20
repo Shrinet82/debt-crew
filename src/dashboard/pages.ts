@@ -38,6 +38,7 @@ import {
   verdictTone,
   verdictWord,
   type Column,
+  type Crumb,
   type PageParts,
   type SafeHtml,
   type Segment,
@@ -50,6 +51,7 @@ import {
   duration,
   hbars,
   intervalBar,
+  intervalFigure,
   legend,
   liveSteps,
   pathText,
@@ -57,6 +59,8 @@ import {
   stackedCell,
   stepper,
   timeline,
+  timelineCaption,
+  vsLabel,
   type TimelineTick,
 } from "./viz.js";
 
@@ -98,8 +102,14 @@ const askButton = (question: string): SafeHtml => html`<a class="btn" href="${as
 const pageHead = (title: SafeHtml | string, meta: SafeHtml | string, actions: SafeHtml | string = ""): SafeHtml =>
   html`<div class="page-head"><div>${title}${meta === "" ? "" : html`<div class="meta">${meta}</div>`}</div><div class="actions">${actions}</div></div>`;
 
-const card = (title: string, body: SafeHtml, aside: SafeHtml | string = ""): SafeHtml =>
-  html`<section class="card"><div class="card-head"><h2>${title}</h2>${aside}</div>${body}</section>`;
+const card = (title: string, body: SafeHtml, aside: SafeHtml | string = "", cls = "card"): SafeHtml =>
+  html`<section class="${cls}"><div class="card-head"><h2>${title}</h2>${aside}</div>${body}</section>`;
+
+/** A card that takes a full-width row of its own. */
+const WIDE = "card wide";
+
+/** A figure with a table beside it when both fit on one line, else under it. */
+const split = (figure: SafeHtml, side: SafeHtml): SafeHtml => html`<div class="split">${figure}<div class="split-side">${side}</div></div>`;
 
 const DASH = html`<span class="muted">–</span>`;
 const reasonCell = (code: string | null): SafeHtml => (code === null ? DASH : html`<code>${code}</code>`);
@@ -195,7 +205,14 @@ function nightTimeline(night: NightView): SafeHtml {
   const start = Date.parse(r.startedUtc);
   const ends = [r.endedUtc, r.lastEventUtc].map((t) => (t ? Date.parse(t) : Number.NaN)).filter((t) => !Number.isNaN(t));
   const end = Math.max(start, ...ends, ...ticks.map((t) => t.ms));
-  const body = html`<div class="figure">${timeline(ticks, start, end)}${ticks.length === 0 ? html`<p class="empty">No decisions yet in this night.</p>` : ""}</div>`;
+  const after =
+    ticks.length === 0
+      ? html`<p class="empty">No decisions yet in this night.</p>`
+      : html`<p class="small muted">${timelineCaption(
+          ticks.map((t) => t.ms),
+          end,
+        )}</p>`;
+  const body = html`<div class="figure">${timeline(ticks, start, end)}${after}</div>`;
   return card("Night timeline", body, OUTCOME_LEGEND);
 }
 
@@ -231,8 +248,19 @@ function rateInterval(line: { rate: number | null; interval: { low: number; high
     point: line.rate,
     low: line.interval?.low ?? null,
     high: line.interval?.high ?? null,
-    label: `${pct(line.rate)}, 95% interval ${interval(line.interval?.low, line.interval?.high, share)}`,
+    label: rateLabel(line),
   });
+}
+
+type RateLine = Parameters<typeof rateInterval>[0];
+
+function rateLabel(line: RateLine): string {
+  return `${pct(line.rate)}, 95% interval ${interval(line.interval?.low, line.interval?.high, share)}`;
+}
+
+/** A headline rate as a full-width figure with its axis, point and interval labelled. */
+function rateFigure(line: RateLine): SafeHtml {
+  return intervalFigure({ point: line.rate, low: line.interval?.low ?? null, high: line.interval?.high ?? null, label: rateLabel(line) });
 }
 
 function experiments(bench: readonly BenchEntry[]): SafeHtml {
@@ -243,7 +271,7 @@ function experiments(bench: readonly BenchEntry[]): SafeHtml {
   const repairPart =
     o === undefined
       ? html`<p class="empty">No repair replays recorded.</p>`
-      : html`<div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateInterval(o)}<p class="small muted">${o.repaired} of ${o.n} · 95% interval ${interval(o.interval?.low, o.interval?.high, share)}</p></div>`;
+      : html`<div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateFigure(o)}<p class="small muted">${o.repaired} of ${o.n} · 95% interval ${interval(o.interval?.low, o.interval?.high, share)}</p></div>`;
   const memoryPart = pairs === null ? "" : html`<p class="summary">${memorySentence(pairs.value)} ${verdictChip(pairs.value)}</p>`;
   return card("Experiments", html`<div class="stack">${repairPart}${memoryPart}</div>`, link("/bench", "Benchmarks"));
 }
@@ -454,7 +482,14 @@ ${o === null ? "" : html`<dt>Copy of</dt><dd>${link(itemHref(o.id), o.id)} <span
 <section class="card">${facts}${copies}</section>
 ${card(`Attempts (${d.attempts.length})`, html`${attempts}${closeout}`)}
 ${card(`Events (${d.events.length})`, eventFeed(d.events))}</div>`;
-  return { title: `Item ${i.id}`, active: "item", crumbs: [{ label: "Runs", href: "/runs" }, { label: i.runId, href: runHref(i.runId) }, { label: i.id }], body };
+  return { title: `Item ${i.id}`, active: "item", crumbs: itemCrumbs(d), body };
+}
+
+/** Runs, the run that last worked on the item (else the run that found it), the item. */
+export function itemCrumbs(d: Pick<ItemDetail, "item" | "attempts">): Crumb[] {
+  const runs = [...d.attempts.map((a) => a.runId).reverse(), d.item.runId, d.item.scoutedIn];
+  const runId = runs.find((r): r is string => typeof r === "string" && r !== "") ?? d.item.scoutedIn;
+  return [{ label: "Runs", href: "/runs" }, { label: runId, href: runHref(runId) }, { label: d.item.id }];
 }
 
 const points = (v: number): string => `${v.toFixed(1)} pts`;
@@ -478,13 +513,13 @@ const REPLAY_COLUMNS: Column<BenchEntry>[] = [
 function repairCard(entries: readonly BenchEntry[]): SafeHtml {
   const repairs = entries.filter((e) => e.repair !== null);
   const latest = newest(entries, repairOf);
-  if (latest === null) return card("Repair loop", html`<p class="empty">No repair replays recorded.</p>`);
+  if (latest === null) return card("Repair loop", html`<p class="empty">No repair replays recorded.</p>`, "", WIDE);
   const o = latest.value.overall;
-  const body = html`<div class="stack"><div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateInterval(o)}
-<p class="small muted">${o.n} replayed · ${o.repaired} repaired · 95% interval ${interval(o.interval?.low, o.interval?.high, share)} · ${latest.entry.label}</p></div>
-${table(REASON_COLUMNS, latest.value.byReason, "No replays.")}
-${repairs.length > 1 ? html`<h3>All replays</h3>${table(REPLAY_COLUMNS, repairs)}` : ""}</div>`;
-  return card("Repair loop", body);
+  const figure = html`<div class="figure"><p class="headline">${repairSentence(o.rate)}</p>${rateFigure(o)}
+<p class="small muted">${o.n} replayed · ${o.repaired} repaired · 95% interval ${interval(o.interval?.low, o.interval?.high, share)} · ${latest.entry.label}</p></div>`;
+  const body = html`<div class="stack">${split(figure, table(REASON_COLUMNS, latest.value.byReason, "No replays."))}
+${repairs.length > 1 ? html`<div><h3>All replays</h3>${table(REPLAY_COLUMNS, repairs)}</div>` : ""}</div>`;
+  return card("Repair loop", body, "", WIDE);
 }
 
 const PAIRS_COLUMNS: Column<BenchEntry & { pairs: PairsSummary }>[] = [
@@ -503,15 +538,15 @@ const PAIRS_COLUMNS: Column<BenchEntry & { pairs: PairsSummary }>[] = [
 function memoryCard(entries: readonly BenchEntry[]): SafeHtml {
   const runs = entries.filter((e): e is BenchEntry & { pairs: PairsSummary } => e.pairs !== null);
   const latest = runs.at(-1);
-  if (latest === undefined) return card("Lessons memory", html`<p class="empty">No with/without runs recorded.</p>`);
+  if (latest === undefined) return card("Lessons memory", html`<p class="empty">No with/without runs recorded.</p>`, "", WIDE);
   const p = latest.pairs;
   const line = `${memorySentence(p)}. Kept ${pct(p.keptRateWith)} with lessons and ${pct(p.keptRateWithout)} without, over ${p.n} pairs (${latest.label}).`;
-  const dots = html`<ul class="hbars">${runs.map(
+  const dots = html`<ul class="dotplot">${runs.map(
     (e) =>
-      html`<li><span class="l mono">${e.label}</span>${dotPair(e.pairs.keptRateWith, e.pairs.keptRateWithout, `${e.label}: kept ${pct(e.pairs.keptRateWith)} with, ${pct(e.pairs.keptRateWithout)} without`)}<span class="n">${pct(e.pairs.keptRateWith)} / ${pct(e.pairs.keptRateWithout)}</span></li>`,
+      html`<li><span class="l mono" title="${e.label}">${e.label}</span>${dotPair(e.pairs.keptRateWith, e.pairs.keptRateWithout, `${e.label}: kept ${pct(e.pairs.keptRateWith)} with, ${pct(e.pairs.keptRateWithout)} without`)}<span class="n">${vsLabel(e.pairs.keptRateWith, e.pairs.keptRateWithout)}</span></li>`,
   )}</ul>`;
-  const body = html`<div class="stack"><p class="summary">${line}</p>${legend([["repaired", "kept with lessons"], ["muted", "kept without"]])}${dots}${table(PAIRS_COLUMNS, runs)}</div>`;
-  return card("Lessons memory", body);
+  const figure = html`<div class="figure dots-fig"><p class="summary">${line}</p>${legend([["repaired", "kept with lessons"], ["muted", "kept without"]])}${dots}</div>`;
+  return card("Lessons memory", split(figure, table(PAIRS_COLUMNS, runs)), "", WIDE);
 }
 
 function benchLine(entries: readonly BenchEntry[]): string {
@@ -533,7 +568,8 @@ const LABEL_COLUMNS: Column<BenchEntry>[] = [
 export function benchPage(entries: readonly BenchEntry[]): PageParts {
   const errors = entries.filter((e) => e.error !== null);
   const body = html`<div class="stack">${pageHead(html`<h1>Benchmarks</h1>`, benchLine(entries))}
-<div class="cols">${repairCard(entries)}${memoryCard(entries)}</div>
+${repairCard(entries)}
+${memoryCard(entries)}
 ${card(`Labels (${entries.length})`, table(LABEL_COLUMNS, entries, "No benchmarks recorded."))}
 ${errors.length === 0 ? "" : card("Unreadable labels", html`<ul>${errors.map((e) => html`<li><span class="mono">${e.label}</span>: ${e.error}</li>`)}</ul>`)}</div>`;
   return { title: "Benchmarks", active: "bench", body };
