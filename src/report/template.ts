@@ -31,6 +31,16 @@ export function renderReport(facts: ReportFacts, summary: string | null): string
     ]),
   );
   out.push(
+    section("Repairs", [
+      `Kept after a repair round: ${facts.itemsRepaired}.`,
+      ...(facts.attemptReasons.length === 0
+        ? ["No attempts."]
+        : facts.attemptReasons.map(
+            (a) => `- attempt ${a.attempt}: ${a.reasons.map((r) => `${r.count} x ${r.code}`).join(", ")}`,
+          )),
+    ]),
+  );
+  out.push(
     section("Crashes and resumes", [
       `Resumes: ${facts.resumes}.`,
       `Stopped between runs: ${facts.stoppedBetween}.`,

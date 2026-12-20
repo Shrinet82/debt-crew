@@ -1,4 +1,4 @@
-import { copyId, benchRunId, readBenchConfig, type Arm } from "./bench.js";
+import { copyId, benchRunId, readBenchConfig, readBenchRepair, type Arm } from "./bench.js";
 import { totalTokens } from "../crew/pure.js";
 import { listSetItems, type Ledger } from "../ledger/db.js";
 import {
@@ -22,6 +22,15 @@ export interface CheckpointReport {
   lessons: string | null;
   /** Lesson ids shown in the with arm, per item. */
   lessonsShown: Record<string, string[]>;
+  /** Repair rounds of the run, or null when the run did not store them. */
+  repair?: number | null;
+  /** Attempts each arm used, per item. */
+  attempts?: Record<string, ArmAttempts>;
+}
+
+export interface ArmAttempts {
+  with: number | null;
+  without: number | null;
 }
 
 function secondsBetween(start: string | null, end: string | null): number | null {
@@ -30,10 +39,15 @@ function secondsBetween(start: string | null, end: string | null): number | null
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
+/** The outcome of the last attempt of a copy: its final result. */
+function lastOutcome(ledger: Ledger, id: string): { attempt: number; verdict: string; reason_code: string | null } | undefined {
+  return ledger.db
+    .prepare("SELECT attempt, verdict, reason_code FROM outcomes WHERE item_id = ? AND attempt >= 1 ORDER BY attempt DESC LIMIT 1")
+    .get(id) as { attempt: number; verdict: string; reason_code: string | null } | undefined;
+}
+
 function readArm(ledger: Ledger, id: string): ArmResult | null {
-  const outcome = ledger.db
-    .prepare("SELECT verdict, reason_code FROM outcomes WHERE item_id = ? AND attempt = 1")
-    .get(id) as { verdict: string; reason_code: string | null } | undefined;
+  const outcome = lastOutcome(ledger, id);
   if (!outcome) return null;
   const events = ledger.db
     .prepare("SELECT detail FROM events WHERE item_id = ? AND type = 'model_usage' ORDER BY id")
@@ -43,15 +57,31 @@ function readArm(ledger: Ledger, id: string): ArmResult | null {
     const t = e.detail === null ? null : totalTokens(JSON.parse(e.detail));
     if (t !== null) tokens = (tokens ?? 0) + t;
   }
-  const step = ledger.db
-    .prepare("SELECT first_started_utc, finished_utc FROM steps WHERE item_id = ? AND attempt = 1 AND step = 'fixed'")
-    .get(id) as { first_started_utc: string | null; finished_utc: string | null } | undefined;
+  const steps = ledger.db
+    .prepare("SELECT first_started_utc, finished_utc FROM steps WHERE item_id = ? AND attempt BETWEEN 1 AND ? AND step = 'fixed' ORDER BY attempt")
+    .all(id, outcome.attempt) as { first_started_utc: string | null; finished_utc: string | null }[];
   return {
     kept: outcome.verdict === "KEEP",
     reason: outcome.reason_code,
     tokens,
-    seconds: step ? secondsBetween(step.first_started_utc, step.finished_utc) : null,
+    seconds: sumSeconds(steps.map((s) => secondsBetween(s.first_started_utc, s.finished_utc))),
   };
+}
+
+/** The sum of the known durations, or null when none is known. */
+export function sumSeconds(values: readonly (number | null)[]): number | null {
+  const known = values.filter((v): v is number => v !== null);
+  return known.length === 0 ? null : known.reduce((a, b) => a + b, 0);
+}
+
+/** Attempts each arm used per item, from the last attempt with an outcome; null when the arm has none. */
+export function readAttempts(ledger: Ledger, label: string, setName: string): Record<string, ArmAttempts> {
+  const out: Record<string, ArmAttempts> = {};
+  for (const itemId of listSetItems(ledger, setName)) {
+    const used = (arm: Arm): number | null => lastOutcome(ledger, copyId(itemId, label, arm))?.attempt ?? null;
+    out[itemId] = { with: used("with"), without: used("without") };
+  }
+  return out;
 }
 
 export function readSnapshot(ledger: Ledger, label: string): MemorySnapshot {
@@ -98,6 +128,8 @@ export function buildCheckpoint(ledger: Ledger, label: string): CheckpointReport
     set: config.set,
     lessons: config.lessons,
     lessonsShown: readLessonsShown(ledger, label, config.set),
+    repair: readBenchRepair(ledger, label),
+    attempts: readAttempts(ledger, label, config.set),
   };
 }
 
@@ -120,6 +152,13 @@ export function formatInterval(stats: BenchStats): string {
 const cell = (r: BenchPair["withResult"]): string => (r === null ? "missing" : r.kept ? "kept" : "not kept");
 const reasons = (p: BenchPair): string =>
   [p.withResult?.reason, p.withoutResult?.reason].map((x) => x ?? "-").join(" / ");
+const attemptsCell = (a: ArmAttempts | undefined): string =>
+  [a?.with, a?.without].map((x) => (x === null || x === undefined ? "-" : String(x))).join(" / ");
+
+export function formatRepair(rounds: number | null | undefined): string {
+  if (rounds === null || rounds === undefined) return "n/a";
+  return rounds === 0 ? "off" : `on (up to ${rounds} ${rounds === 1 ? "round" : "rounds"})`;
+}
 
 export function formatReport(report: CheckpointReport): string {
   const { stats, snapshot } = report;
@@ -130,6 +169,7 @@ export function formatReport(report: CheckpointReport): string {
     "",
     `Set: ${report.set}`,
     `Lessons: ${report.lessons ?? "n/a"}`,
+    `Repair: ${formatRepair(report.repair)}`,
     "",
     `- n (counted pairs): ${stats.n}`,
     `- b (only with kept): ${stats.b}`,
@@ -149,11 +189,11 @@ export function formatReport(report: CheckpointReport): string {
     "",
     "## Items",
     "",
-    "| item | with | without | reasons (with / without) | lessons shown |",
-    "| --- | --- | --- | --- | --- |",
+    "| item | with | without | reasons (with / without) | lessons shown | attempts (with / without) |",
+    "| --- | --- | --- | --- | --- | --- |",
     ...report.pairs.map(
       (p) =>
-        `| ${p.itemId} | ${cell(p.withResult)} | ${cell(p.withoutResult)} | ${reasons(p)} | ${report.lessonsShown[p.itemId]?.length ?? 0} |`,
+        `| ${p.itemId} | ${cell(p.withResult)} | ${cell(p.withoutResult)} | ${reasons(p)} | ${report.lessonsShown[p.itemId]?.length ?? 0} | ${attemptsCell(report.attempts?.[p.itemId])} |`,
     ),
     "",
   ];

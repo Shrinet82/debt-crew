@@ -41,6 +41,9 @@ export interface HarnessOptions {
   divergeRemote?: boolean;
   tirionBin?: string;
   runsPerNight?: number;
+  buildCmd?: string;
+  /** repair.maxRounds in the config; left out of the config when not given. */
+  repairRounds?: number;
 }
 
 export interface Harness {
@@ -94,7 +97,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         repo: "o/r",
         defaultBranch: "main",
         installCmd: "true",
-        buildCmd: "true",
+        buildCmd: options.buildCmd ?? "true",
         testCmd: options.testCmd ?? "true",
         lintCmd: "true",
       },
@@ -106,6 +109,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         runsPerNight: options.runsPerNight ?? 15,
         timeoutSeconds: 60,
       },
+      ...(options.repairRounds === undefined ? {} : { repair: { maxRounds: options.repairRounds } }),
     }),
   );
 

@@ -60,5 +60,8 @@
   },
   "checks": {
     "useDocker": false
+  },
+  "repair": {
+    "maxRounds": 1
   }
 }

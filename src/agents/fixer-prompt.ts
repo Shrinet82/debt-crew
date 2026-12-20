@@ -42,7 +42,26 @@ export interface FixerPromptInput {
   similar?: SimilarExample[];
   lessons?: string[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
-  retry?: { failure: string; previousDiff: string };
+  retry?: RetryInput;
+}
+
+export interface RetryInput {
+  failure: string;
+  previousDiff: string;
+  reasonCode?: string;
+}
+
+/** Hunk headers and added or removed lines of a unified diff; file headers and context are dropped. */
+export function changedLines(diff: string): string {
+  return diff
+    .split("\n")
+    .filter((l) => l.startsWith("@@") || ((l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---")))
+    .join("\n");
+}
+
+function retryReason(code: string | undefined): string {
+  if (code === undefined || !(code in REASONS)) return "It failed a check.";
+  return REASONS[code as keyof typeof REASONS].sentence;
 }
 
 export function describeRuleRecord(r: RuleRecord): string {
@@ -115,13 +134,17 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
       "",
       "## Previous attempt failed",
       "",
+      `Your previous change for this issue is already in the file, and it failed: ${retryReason(input.retry.reasonCode)}`,
+      "Edit your previous change so this failure goes away. Keep the original goal: SonarQube must no longer report the issue above, and the code must keep matching and doing exactly what it did before the change. Do not undo the change and stop there.",
+      "The limits above count the whole change against the original code, not only this edit.",
+      "",
       "Failure:",
       "",
       "```",
       truncate(input.retry.failure),
       "```",
       "",
-      "Previous diff:",
+      "Changed lines of your previous change:",
       "",
       "```diff",
       truncate(input.retry.previousDiff),

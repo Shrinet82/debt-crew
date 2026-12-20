@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { createGithubClient } from "./clients/github.js";
 import { createSonarClient } from "./clients/sonar.js";
 import { ConfigError, EXIT_CONFIG, loadConfig, type Config, type Env } from "./config.js";
-import { ATTEMPT_STEPS, isNotOk, runAttempt, type AttemptStepName } from "./crew/attempt.js";
+import { ATTEMPT_STEPS, isNotOk, type AttemptStepName } from "./crew/attempt.js";
+import { runItemAttempts } from "./crew/repair.js";
 import { closeout } from "./crew/closeout.js";
 import { defaultSleep, targetDir, type CrewEnv, type GithubApi, type SonarApi } from "./crew/env.js";
 import { prepare } from "./crew/prepare.js";
@@ -363,9 +364,14 @@ export async function runNight(options: NightOptions): Promise<number> {
         inFlight = item.id;
         try {
           const crashed = listOutcomes(ledger, item.id).some((o) => o.reasonCode === "CRASH_LOOP");
-          if (!crashed) await runAttempt(ledger, deps, { itemId: item.id, attempt: 1, runId }, {
+          if (!crashed) {
+            await runItemAttempts(ledger, deps, { itemId: item.id, runId }, {
               readDetail: (ctx) => readOutcomeDetail(ctx, targetDir(crew)),
+              maxRounds: config.repair.maxRounds,
+              canStartRepair: () =>
+                canStartAttempt(window, now()) && fixerAvailable(ledger, runId, config.tirion.runsPerNight),
             });
+          }
           const claimedResult = getStep(ledger, { itemId: item.id, attempt: 1, step: "claimed" })?.result;
           if (isNotOk(claimedResult ?? null)) {
             resetAttemptSteps(ledger, item.id, 1);

@@ -14,6 +14,8 @@ export class ConfigError extends Error {
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be HH:MM");
 const str = z.string().min(1);
 
+export const MAX_REPAIR_ROUNDS = 2;
+
 export const configSchema = z.object({
   workDir: z.string().default("~/.debt-crew-work"),
   target: z.object({
@@ -84,6 +86,9 @@ export const configSchema = z.object({
   checks: z
     .object({ useDocker: z.boolean().default(false) })
     .default({ useDocker: false }),
+  repair: z
+    .object({ maxRounds: z.number().int().min(0).max(MAX_REPAIR_ROUNDS).default(1) })
+    .default({ maxRounds: 1 }),
 });
 
 export type FileConfig = z.infer<typeof configSchema>;
