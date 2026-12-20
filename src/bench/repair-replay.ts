@@ -1,40 +1,31 @@
-import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createGithubClient } from "../clients/github.js";
 import { commitExists } from "../clients/git.js";
-import { createSonarClient } from "../clients/sonar.js";
-import { ConfigError, EXIT_CONFIG, loadConfig } from "../config.js";
+import { EXIT_CONFIG } from "../config.js";
 import { closeout } from "../crew/closeout.js";
-import { targetDir, worktreePath, type CrewEnv } from "../crew/env.js";
+import { targetDir, worktreePath } from "../crew/env.js";
 import { prepare } from "../crew/prepare.js";
 import { asNumber, asRecord, asString } from "../crew/pure.js";
 import { FIRST_ATTEMPT, REPAIRABLE_REASONS, runItemAttempts } from "../crew/repair.js";
 import { createRealDeps } from "../crew/steps.js";
-import { canStartAttempt, windowFor, type RunWindow } from "../crew/window.js";
+import { canStartAttempt } from "../crew/window.js";
 import {
   closedInRun,
-  closeLedger,
   copyAttemptSteps,
-  createRun,
   finishStep,
   fixerAvailable,
   getItem,
   getStep,
   hasAttemptSteps,
   insertItem,
-  openLedger,
   recordEvent,
-  runHasExited,
   writeOutcome,
   type Json,
   type Ledger,
 } from "../ledger/db.js";
-import { formatRedactedLine } from "../log-line.js";
 import { readOutcomeDetail } from "../memory/detail.js";
-import { dataDirOf, startupRepair, type NightOptions } from "../night.js";
-import { exportRun } from "../runlog.js";
+import { startupRepair, type NightOptions } from "../night.js";
 import { benchRunId, LABEL_PATTERN, readBenchConfigDetail, REPAIR_KIND } from "./bench.js";
+import { startBenchRun } from "./run-setup.js";
 
 export const REPAIR_ARM = "repair";
 export const REPAIR_ROUNDS = 1;
@@ -264,73 +255,21 @@ export async function runRepairReplay(options: RepairReplayOptions): Promise<num
     return EXIT_CONFIG;
   }
   const runId = benchRunId(label);
-  const nowMs = options.crew?.nowMs ?? Date.now;
-  const now = (): Date => new Date(nowMs());
-  const dataDir = dataDirOf(options.repoRoot, options.env);
-  mkdirSync(dataDir, { recursive: true });
-  const secrets: string[] = [];
-  const ledger = openLedger(join(dataDir, "ledger.sqlite"), {
-    now: () => new Date(nowMs()).toISOString(),
-    onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
-  });
-  if (runHasExited(ledger, runId)) {
-    out(`label ${label} already has a run\n`);
-    closeLedger(ledger);
-    return EXIT_CONFIG;
-  }
-  const existing = readBenchConfigDetail(ledger, label);
-  if (existing !== null && existing.kind !== REPAIR_KIND) {
-    out(`label ${label} is a with/without bench run\n`);
-    closeLedger(ledger);
-    return EXIT_CONFIG;
-  }
-
-  const exit = (code: number): number => {
-    recordEvent(ledger, { runId, type: "process_exited", detail: { code } });
-    try {
-      exportRun(ledger, runId, join(dataDir, "runs", runId), secrets);
-    } catch (e) {
-      out(`run export failed: ${e instanceof Error ? e.message : String(e)}\n`);
-    }
-    closeLedger(ledger);
-    return code;
-  };
-
-  let crew: CrewEnv;
-  let window: RunWindow;
-  try {
-    const loaded = loadConfig(resolve(values.config ?? "debt-crew.config.json"), options.env);
-    const config = { ...loaded, repair: { ...loaded.repair, maxRounds: REPAIR_ROUNDS } };
-    window = windowFor("test", now(), {
-      start: config.window.start,
-      drainBy: config.window.drainBy,
-      timeoutSeconds: config.tirion.timeoutSeconds,
-      sonarTimeoutMinutes: config.sonar.timeoutMinutes,
-      until: values.until,
-    });
-    secrets.push(config.env.githubToken, config.env.sonarToken);
-    crew = {
-      config,
-      repoRoot: options.repoRoot,
-      dataDir,
-      workDir: config.workDir,
-      window: { drainBy: window.drainBy, attemptCutoff: window.attemptCutoff },
-      github:
-        options.clients?.github ?? createGithubClient({ token: config.env.githubToken, repo: config.target.repo }),
-      sonar: options.clients?.sonar ?? createSonarClient({ token: config.env.sonarToken }),
-      ...options.crew,
-    };
-  } catch (e) {
-    if (e instanceof ConfigError || (e instanceof Error && /^(--until|invalid time)/.test(e.message))) {
-      out(`${e.message}\n`);
-      return exit(EXIT_CONFIG);
-    }
-    closeLedger(ledger);
-    throw e;
-  }
-
-  createRun(ledger, runId, "test");
-  recordEvent(ledger, { runId, type: "process_started", detail: { pid: process.pid, bench: label } });
+  const started = startBenchRun(
+    options,
+    { runId, label, config: values.config, until: values.until },
+    {
+      refuse: (ledger) => {
+        const existing = readBenchConfigDetail(ledger, label);
+        return existing !== null && existing.kind !== REPAIR_KIND ? `label ${label} is a with/without bench run\n` : null;
+      },
+      configure: (loaded) => ({ ...loaded, repair: { ...loaded.repair, maxRounds: REPAIR_ROUNDS } }),
+    },
+    out,
+  );
+  if (typeof started === "number") return started;
+  const { ledger, window, now, exit } = started;
+  let crew = started.crew;
   try {
     await startupRepair(
       ledger,

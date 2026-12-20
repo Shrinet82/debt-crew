@@ -1,20 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createGithubClient } from "../clients/github.js";
-import { createSonarClient } from "../clients/sonar.js";
-import { ConfigError, EXIT_CONFIG, loadConfig } from "../config.js";
+import { EXIT_CONFIG } from "../config.js";
 import { closeout } from "../crew/closeout.js";
 import { runItemAttempts } from "../crew/repair.js";
-import { targetDir, type CrewEnv } from "../crew/env.js";
+import { targetDir } from "../crew/env.js";
 import { prepare } from "../crew/prepare.js";
 import { createRealDeps } from "../crew/steps.js";
-import { canStartAttempt, windowFor, type RunWindow } from "../crew/window.js";
+import { canStartAttempt } from "../crew/window.js";
 import {
   closedInRun,
-  closeLedger,
-  createRun,
   fixerAvailable,
   getItem,
   insertItem,
@@ -24,18 +18,15 @@ import {
   listSetItems,
   MAIN_SET,
   listUnattemptedQueued,
-  openLedger,
   recordEvent,
-  runHasExited,
   type Ledger,
 } from "../ledger/db.js";
-import { formatRedactedLine } from "../log-line.js";
 import { importHumanDecisions } from "../memory/decisions.js";
 import { SKIPPED_REASON, type LessonsMode } from "../memory/lessons.js";
 import { readOutcomeDetail } from "../memory/detail.js";
 import { buildMemoryIndex } from "../memory/retrieve.js";
-import { dataDirOf, startupRepair, type NightOptions } from "../night.js";
-import { exportRun } from "../runlog.js";
+import { startupRepair, type NightOptions } from "../night.js";
+import { startBenchRun } from "./run-setup.js";
 
 export const RESERVE_SALT = "20261217";
 export const LABEL_PATTERN = /^[a-z0-9-]+$/;
@@ -200,84 +191,30 @@ export async function runBench(options: NightOptions): Promise<number> {
     return EXIT_CONFIG;
   }
   const runId = benchRunId(label);
-  const nowMs = options.crew?.nowMs ?? Date.now;
-  const now = (): Date => new Date(nowMs());
-  const dataDir = dataDirOf(options.repoRoot, options.env);
-  mkdirSync(dataDir, { recursive: true });
-  const secrets: string[] = [];
-  const ledger = openLedger(join(dataDir, "ledger.sqlite"), {
-    now: () => new Date(nowMs()).toISOString(),
-    onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
-  });
-  if (runHasExited(ledger, runId)) {
-    out(`label ${label} already has a run\n`);
-    closeLedger(ledger);
-    return EXIT_CONFIG;
-  }
-  if (readBenchKind(ledger, label) === REPAIR_KIND) {
-    out(`label ${label} is a repair replay run\n`);
-    closeLedger(ledger);
-    return EXIT_CONFIG;
-  }
-  const reserved = listSetItems(ledger, setName);
-  if (reserved.length === 0) {
-    out(`no reserved items in set ${setName}; run bench:reserve first\n`);
-    closeLedger(ledger);
-    return EXIT_CONFIG;
-  }
-
-  const exit = (code: number): number => {
-    recordEvent(ledger, { runId, type: "process_exited", detail: { code } });
-    try {
-      exportRun(ledger, runId, join(dataDir, "runs", runId), secrets);
-    } catch (e) {
-      out(`run export failed: ${e instanceof Error ? e.message : String(e)}\n`);
-    }
-    closeLedger(ledger);
-    return code;
-  };
-
-  let crew: CrewEnv;
-  let window: RunWindow;
-  try {
-    const loaded = loadConfig(resolve(values.config ?? "debt-crew.config.json"), options.env);
-    const maxRounds = repairRoundsOf(repairFlag, loaded.repair.maxRounds);
-    const config = {
-      ...loaded,
-      repair: { ...loaded.repair, maxRounds },
-      tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length * (1 + maxRounds) },
-      memory: { ...loaded.memory, lessons: (lessonsFlag as LessonsMode | undefined) ?? loaded.memory.lessons },
-    };
-    window = windowFor("test", now(), {
-      start: config.window.start,
-      drainBy: config.window.drainBy,
-      timeoutSeconds: config.tirion.timeoutSeconds,
-      sonarTimeoutMinutes: config.sonar.timeoutMinutes,
-      until: values.until,
-    });
-    secrets.push(config.env.githubToken, config.env.sonarToken);
-    crew = {
-      config,
-      repoRoot: options.repoRoot,
-      dataDir,
-      workDir: config.workDir,
-      window: { drainBy: window.drainBy, attemptCutoff: window.attemptCutoff },
-      github:
-        options.clients?.github ?? createGithubClient({ token: config.env.githubToken, repo: config.target.repo }),
-      sonar: options.clients?.sonar ?? createSonarClient({ token: config.env.sonarToken }),
-      ...options.crew,
-    };
-  } catch (e) {
-    if (e instanceof ConfigError || (e instanceof Error && /^(--until|invalid time)/.test(e.message))) {
-      out(`${e.message}\n`);
-      return exit(EXIT_CONFIG);
-    }
-    closeLedger(ledger);
-    throw e;
-  }
-
-  createRun(ledger, runId, "test");
-  recordEvent(ledger, { runId, type: "process_started", detail: { pid: process.pid, bench: label } });
+  let reserved: string[] = [];
+  const started = startBenchRun(
+    options,
+    { runId, label, config: values.config, until: values.until },
+    {
+      refuse: (ledger) => {
+        if (readBenchKind(ledger, label) === REPAIR_KIND) return `label ${label} is a repair replay run\n`;
+        reserved = listSetItems(ledger, setName);
+        return reserved.length === 0 ? `no reserved items in set ${setName}; run bench:reserve first\n` : null;
+      },
+      configure: (loaded) => {
+        const maxRounds = repairRoundsOf(repairFlag, loaded.repair.maxRounds);
+        return {
+          ...loaded,
+          repair: { ...loaded.repair, maxRounds },
+          tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length * (1 + maxRounds) },
+          memory: { ...loaded.memory, lessons: (lessonsFlag as LessonsMode | undefined) ?? loaded.memory.lessons },
+        };
+      },
+    },
+    out,
+  );
+  if (typeof started === "number") return started;
+  const { ledger, crew, window, now, exit } = started;
   if (!ledger.db.prepare("SELECT 1 FROM events WHERE run_id = ? AND type = 'bench_config'").get(runId)) {
     recordEvent(ledger, {
       runId,
