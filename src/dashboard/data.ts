@@ -4,7 +4,21 @@ import Database from "better-sqlite3";
 import { benchRunId, readBenchKind, REPAIR_KIND } from "../bench/bench.js";
 import { buildRepairReport, type RateLine } from "../bench/repair-report.js";
 import { buildCheckpoint } from "../bench/report.js";
-import { getItem, getLessonsByIds, getStep, listSteps, type Json, type Ledger, type StepRow } from "../ledger/db.js";
+import {
+  attemptResultsByItem,
+  getItem,
+  getLessonsByIds,
+  getStep,
+  listRunActivity,
+  listSteps,
+  listWorkedItems,
+  type AttemptResult,
+  type Json,
+  type Ledger,
+  type RunActivity,
+  type StepRow,
+  type WorkedItem,
+} from "../ledger/db.js";
 import type { BenchVerdict, Interval } from "../memory/bench-stats.js";
 import { KEEP, REASONS } from "../reasons.js";
 import { DOWN_AFTER_MS } from "../report/facts.js";
@@ -54,9 +68,13 @@ export function shorten(text: string, max = MAX_DETAIL): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-/** One item with its first-try and final (last attempt) result. `attempts` is 0 for an item not tried yet. */
+/**
+ * One item in one run with its first-try and final (last attempt in that run) result.
+ * `attempts` is 0 for an item with no outcome in the run yet.
+ */
 export interface ItemResult {
   id: string;
+  /** The run that worked the item: in a run's view that run, overall the run of its final attempt. */
   runId: string;
   kind: string;
   ruleKey: string;
@@ -72,34 +90,100 @@ export interface ItemResult {
 
 type ItemFilter = { kinds: readonly string[] } | { runId: string };
 
-/** Items with their outcomes; attempt 0 (closeout) never counts as an attempt. */
+interface ItemMeta {
+  id: string;
+  scoutRunId: string;
+  ruleKey: string;
+  file: string;
+  benchOf: string | null;
+}
+
+/** What item results are built from, read once. */
+interface ResultSources {
+  /** Every item, in insertion order. */
+  items: ItemMeta[];
+  /** Outcomes of attempts 1 and up per item, each with the run that worked it. */
+  attempts: Map<string, AttemptResult[]>;
+  /** (item, run) pairs where the run worked the item, first touched first. */
+  worked: WorkedItem[];
+  kinds: Map<string, string>;
+}
+
+function loadSources(ledger: Ledger): ResultSources {
+  const items = ledger.db
+    .prepare("SELECT id, run_id AS scoutRunId, rule_key AS ruleKey, file, bench_of AS benchOf FROM items ORDER BY rowid")
+    .all() as ItemMeta[];
+  const runs = ledger.db.prepare("SELECT run_id AS runId, kind FROM runs").all() as { runId: string; kind: string }[];
+  return {
+    items,
+    attempts: attemptResultsByItem(ledger),
+    worked: listWorkedItems(ledger),
+    kinds: new Map(runs.map((r) => [r.runId, r.kind])),
+  };
+}
+
+/** The item judged by `last`; its PR is the latest one up to that attempt, its first try is attempt 1. */
+function toItemResult(item: ItemMeta, runId: string, kind: string, all: readonly AttemptResult[], last: AttemptResult | undefined): ItemResult {
+  const pr = last === undefined ? undefined : all.findLast((a) => a.attempt <= last.attempt && a.prNumber !== null);
+  return {
+    id: item.id,
+    runId,
+    kind,
+    ruleKey: item.ruleKey,
+    file: item.file,
+    benchOf: item.benchOf,
+    attempts: last?.attempt ?? 0,
+    verdict: last?.verdict ?? null,
+    reasonCode: last?.reasonCode ?? null,
+    firstVerdict: all.find((a) => a.attempt === 1)?.verdict ?? null,
+    linesChanged: last?.linesChanged ?? null,
+    prNumber: pr?.prNumber ?? null,
+  };
+}
+
+/**
+ * Items per run, judged by their last attempt with an outcome in that run: first the items each run
+ * worked on (first touched first), then the items it scouted that no run has worked on yet.
+ * An item worked in two runs appears in both. Only `runId`'s items when given.
+ */
+function runResults(src: ResultSources, runId?: string): ItemResult[] {
+  const byId = new Map(src.items.map((i) => [i.id, i]));
+  const touched = new Set(src.worked.map((w) => w.itemId));
+  const pairs = [
+    ...src.worked,
+    ...src.items.filter((i) => !touched.has(i.id)).map((i) => ({ itemId: i.id, runId: i.scoutRunId })),
+  ].filter((p) => runId === undefined || p.runId === runId);
+  return pairs.flatMap((p) => {
+    const item = byId.get(p.itemId);
+    const kind = src.kinds.get(p.runId);
+    if (!item || kind === undefined) return [];
+    const all = src.attempts.get(p.itemId) ?? [];
+    return [toItemResult(item, p.runId, kind, all, all.findLast((a) => a.runId === p.runId))];
+  });
+}
+
+/**
+ * Each item once, judged by its final attempt overall and placed in the run of that attempt
+ * (an item not tried yet: the run that last took it up, else its scout run); only runs of `kinds`.
+ */
+function overallResults(src: ResultSources, kinds: readonly string[]): ItemResult[] {
+  const latestRun = new Map(src.worked.map((w) => [w.itemId, w.runId]));
+  return src.items.flatMap((item) => {
+    const all = src.attempts.get(item.id) ?? [];
+    const last = all.at(-1);
+    const runId = last?.runId ?? latestRun.get(item.id) ?? item.scoutRunId;
+    const kind = src.kinds.get(runId);
+    return kind !== undefined && kinds.includes(kind) ? [toItemResult(item, runId, kind, all, last)] : [];
+  });
+}
+
+/**
+ * Item results attributed by work, not by the scout run. By kinds: each item once, by its final attempt.
+ * By run: the items that run worked on, by their last attempt in it. Attempt 0 (closeout) never counts.
+ */
 export function listItemResults(ledger: Ledger, filter: ItemFilter): ItemResult[] {
-  const byKinds = "kinds" in filter;
-  const where = byKinds ? `r.kind IN (${filter.kinds.map(() => "?").join(", ") || "NULL"})` : "i.run_id = ?";
-  const params = byKinds ? [...filter.kinds] : [filter.runId];
-  return ledger.db
-    .prepare(
-      `WITH last AS (
-         SELECT item_id, MAX(attempt) AS attempt FROM outcomes WHERE attempt >= 1 GROUP BY item_id
-       ), pr AS (
-         SELECT o1.item_id, o1.pr_number FROM outcomes o1
-         WHERE o1.pr_number IS NOT NULL AND o1.attempt = (
-           SELECT MAX(o2.attempt) FROM outcomes o2 WHERE o2.item_id = o1.item_id AND o2.pr_number IS NOT NULL)
-       )
-       SELECT i.id AS id, i.run_id AS runId, r.kind AS kind, i.rule_key AS ruleKey, i.file AS file,
-         i.bench_of AS benchOf, COALESCE(l.attempt, 0) AS attempts, o.verdict AS verdict,
-         o.reason_code AS reasonCode, f.verdict AS firstVerdict, o.lines_changed AS linesChanged,
-         pr.pr_number AS prNumber
-       FROM items i
-       JOIN runs r ON r.run_id = i.run_id
-       LEFT JOIN last l ON l.item_id = i.id
-       LEFT JOIN outcomes o ON o.item_id = i.id AND o.attempt = l.attempt
-       LEFT JOIN outcomes f ON f.item_id = i.id AND f.attempt = 1
-       LEFT JOIN pr ON pr.item_id = i.id
-       WHERE ${where}
-       ORDER BY i.rowid`,
-    )
-    .all(...params) as ItemResult[];
+  const src = loadSources(ledger);
+  return "kinds" in filter ? overallResults(src, filter.kinds) : runResults(src, filter.runId);
 }
 
 export const isTried = (r: ItemResult): boolean => r.attempts > 0;
@@ -178,32 +262,6 @@ export function keptFixes(results: readonly ItemResult[], repo: string | null): 
   }));
 }
 
-interface RunActivity {
-  lastId: number;
-  lastEventUtc: string;
-  exited: boolean;
-  exitUtc: string | null;
-}
-
-/** Per run: its last event, and whether its latest process start was followed by an exit. */
-function runActivity(ledger: Ledger): Map<string, RunActivity> {
-  const rows = ledger.db
-    .prepare(
-      `SELECT run_id AS runId, MAX(id) AS lastId, MAX(ts_utc) AS lastEventUtc,
-         MAX(CASE WHEN type = 'process_started' THEN id END) AS startId,
-         MAX(CASE WHEN type = 'process_exited' THEN id END) AS exitId,
-         MAX(CASE WHEN type = 'process_exited' THEN ts_utc END) AS exitUtc
-       FROM events WHERE run_id IS NOT NULL GROUP BY run_id`,
-    )
-    .all() as { runId: string; lastId: number; lastEventUtc: string; startId: number | null; exitId: number | null; exitUtc: string | null }[];
-  return new Map(
-    rows.map((r) => {
-      const exited = r.exitId !== null && (r.startId === null || r.exitId > r.startId);
-      return [r.runId, { lastId: r.lastId, lastEventUtc: r.lastEventUtc, exited, exitUtc: exited ? r.exitUtc : null }];
-    }),
-  );
-}
-
 interface RawRun {
   runId: string;
   kind: string;
@@ -265,8 +323,8 @@ function groupBy<T>(rows: readonly T[], keyOf: (row: T) => string): Map<string, 
 
 /** Every run, newest first. */
 export function listRuns(ledger: Ledger): RunRow[] {
-  const activity = runActivity(ledger);
-  const byRun = groupBy(listItemResults(ledger, { kinds: ["night", "chaos", "test", "demo"] }), (r) => r.runId);
+  const activity = listRunActivity(ledger);
+  const byRun = groupBy(runResults(loadSources(ledger)), (r) => r.runId);
   return readRuns(ledger).map((run) => toRunRow(run, activity.get(run.runId), byRun.get(run.runId) ?? []));
 }
 
@@ -280,7 +338,7 @@ export function getRunDetail(ledger: Ledger, runId: string, repo: string | null)
   if (!run) return null;
   const items = listItemResults(ledger, { runId });
   return {
-    run: toRunRow(run, runActivity(ledger).get(runId), items),
+    run: toRunRow(run, listRunActivity(ledger, runId).get(runId), items),
     items: items.map((r) => ({ ...r, prUrl: r.prNumber === null ? null : prUrl(repo, r.prNumber) })),
   };
 }
@@ -303,10 +361,11 @@ export interface Overview {
 }
 
 export function buildOverview(ledger: Ledger, repo: string | null, scope: Scope = "live"): Overview {
-  const results = listItemResults(ledger, { kinds: SCOPE_KINDS[scope] });
+  const src = loadSources(ledger);
+  const results = overallResults(src, SCOPE_KINDS[scope]);
   const runs = readRuns(ledger);
   const count = (group: RunRow["group"]): number => runs.filter((r) => groupOfKind(r.kind) === group).length;
-  const byRun = groupBy(results, (r) => r.runId);
+  const byRun = groupBy(runResults(src), (r) => r.runId);
   const nights = runs
     .filter((r) => r.kind === "night")
     .reverse()
@@ -411,7 +470,7 @@ export function buildNow(ledger: Ledger, nowIso?: string): NowPanel {
     ledger.db.prepare(`SELECT ${EVENT_COLUMNS} FROM events ORDER BY id DESC LIMIT ?`).all(RECENT_EVENTS) as RawEvent[]
   ).map(toEventView);
   const lastEventUtc = events[0]?.tsUtc ?? null;
-  const activity = runActivity(ledger);
+  const activity = listRunActivity(ledger);
   const going = readRuns(ledger)
     .filter((r) => r.endedUtc === null)
     .map((r) => ({ run: r, act: activity.get(r.runId) }))

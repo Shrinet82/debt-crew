@@ -1,7 +1,13 @@
 import {
+  attemptResultsByItem,
+  attemptsWorkedInRun,
   getFixerState,
+  getItem,
+  getStep,
+  itemsWorkedInRun,
   listEvents,
-  listOutcomes,
+  listRunActivity,
+  type AttemptResult,
   type Json,
   type Ledger,
   type LedgerEvent,
@@ -53,8 +59,11 @@ export interface ReportFacts {
   runId: string;
   kind: string;
   startedIst: string;
+  /** `ended_utc`, else the time the run's last process exited. */
   endedIst: string | null;
   exitedCleanly: boolean;
+  /** The run's latest process start has no later exit and the crew is not down. */
+  stillGoing: boolean;
   itemsTried: number;
   itemsKept: number;
   itemsRejected: number;
@@ -109,6 +118,57 @@ function crewDownSince(events: LedgerEvent[], nowMs: number): string | null {
   return beatTs;
 }
 
+interface ItemTally {
+  tried: number;
+  kept: number;
+  rejected: number;
+  repaired: number;
+  reasons: Map<string, number>;
+  keptPrs: KeptPr[];
+  outcomes: AttemptResult[];
+}
+
+/**
+ * Live items the run worked on, each judged by its last attempt with an outcome in this run.
+ * An item with no outcome in the run (in progress, or cut by the window end) is not counted as tried.
+ */
+function tallyRunItems(ledger: Ledger, runId: string, repo: string): ItemTally {
+  const t: ItemTally = { tried: 0, kept: 0, rejected: 0, repaired: 0, reasons: new Map(), keptPrs: [], outcomes: [] };
+  const byItem = attemptResultsByItem(ledger, runId);
+  for (const itemId of itemsWorkedInRun(ledger, runId)) {
+    const outcomes = byItem.get(itemId);
+    if (!outcomes || getItem(ledger, itemId)?.benchOf !== null) continue;
+    t.tried++;
+    t.outcomes.push(...outcomes);
+    const last = outcomes.at(-1)!;
+    if (last.verdict === KEEP) {
+      t.kept++;
+      if (last.attempt > 1) t.repaired++;
+      const pr = ledger.db
+        .prepare(
+          "SELECT pr_number FROM outcomes WHERE item_id = ? AND attempt <= ? AND pr_number IS NOT NULL ORDER BY attempt DESC",
+        )
+        .get(itemId, last.attempt) as { pr_number: number } | undefined;
+      if (pr) t.keptPrs.push({ itemId, prNumber: pr.pr_number, url: `https://github.com/${repo}/pull/${pr.pr_number}` });
+    } else {
+      t.rejected++;
+      const code = last.reasonCode ?? "UNKNOWN";
+      t.reasons.set(code, (t.reasons.get(code) ?? 0) + 1);
+    }
+  }
+  return t;
+}
+
+/** Seconds the fixer step took over the attempts the run worked on. */
+function fixerSeconds(ledger: Ledger, runId: string): number {
+  let ms = 0;
+  for (const a of attemptsWorkedInRun(ledger, runId)) {
+    const s = getStep(ledger, { itemId: a.itemId, attempt: a.attempt, step: "fixed" });
+    if (s?.firstStartedUtc && s.finishedUtc) ms += Math.max(0, Date.parse(s.finishedUtc) - Date.parse(s.firstStartedUtc));
+  }
+  return Math.round(ms / 1000);
+}
+
 export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?: string): ReportFacts {
   const run = ledger.db.prepare("SELECT kind, started_utc, ended_utc FROM runs WHERE run_id = ?").get(runId) as
     | { kind: string; started_utc: string; ended_utc: string | null }
@@ -116,36 +176,7 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
   if (!run) throw new Error(`unknown run: ${runId}`);
   const events = listEvents(ledger, runId);
   const nowMs = Date.parse(nowIso ?? ledger.now());
-
-  const items = ledger.db
-    .prepare("SELECT id, status FROM items WHERE run_id = ? AND bench_of IS NULL ORDER BY rowid")
-    .all(runId) as { id: string; status: string }[];
-  let kept = 0;
-  let rejected = 0;
-  let tried = 0;
-  let repaired = 0;
-  const reasons = new Map<string, number>();
-  const keptPrs: KeptPr[] = [];
-  const allOutcomes: Outcome[] = [];
-  for (const item of items) {
-    const outcomes = listOutcomes(ledger, item.id);
-    if (outcomes.length === 0) continue;
-    tried++;
-    allOutcomes.push(...outcomes);
-    const last = outcomes[outcomes.length - 1]!;
-    if (item.status === "kept" || (item.status !== "rejected" && last.verdict === KEEP)) {
-      kept++;
-      if (last.attempt > 1) repaired++;
-      const pr = ledger.db
-        .prepare("SELECT pr_number FROM outcomes WHERE item_id = ? AND pr_number IS NOT NULL ORDER BY attempt DESC")
-        .get(item.id) as { pr_number: number } | undefined;
-      if (pr) keptPrs.push({ itemId: item.id, prNumber: pr.pr_number, url: `https://github.com/${repo}/pull/${pr.pr_number}` });
-    } else if (item.status === "rejected") {
-      rejected++;
-      const code = last.reasonCode ?? "UNKNOWN";
-      reasons.set(code, (reasons.get(code) ?? 0) + 1);
-    }
-  }
+  const { tried, kept, rejected, repaired, reasons, keptPrs, outcomes } = tallyRunItems(ledger, runId, repo);
 
   let tirionRuns = 0;
   let tirionTokenSum = 0;
@@ -171,34 +202,27 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
     }
   }
   const state = getFixerState(ledger, runId);
-  const seconds = ledger.db
-    .prepare(
-      `SELECT first_started_utc AS s, finished_utc AS f FROM steps
-       WHERE step = 'fixed' AND item_id IN (SELECT id FROM items WHERE run_id = ?)
-         AND finished_utc IS NOT NULL AND first_started_utc IS NOT NULL`,
-    )
-    .all(runId) as { s: string; f: string }[];
-  const tirionSeconds = Math.round(
-    seconds.reduce((acc, r) => acc + Math.max(0, Date.parse(r.f) - Date.parse(r.s)), 0) / 1000,
-  );
 
   const lastStart = events.findLast((e) => e.type === "process_started");
   const exitedCleanly = events.some(
     (e) => e.type === "process_exited" && (lastStart === undefined || e.id > lastStart.id) && num(obj(e.detail).code) === 0,
   );
   const downSince = crewDownSince(events, nowMs);
+  const activity = listRunActivity(ledger, runId).get(runId);
+  const ended = run.ended_utc ?? activity?.exitUtc ?? null;
 
   return {
     runId,
     kind: run.kind,
     startedIst: toIst(run.started_utc),
-    endedIst: run.ended_utc ? toIst(run.ended_utc) : null,
+    endedIst: ended ? toIst(ended) : null,
     exitedCleanly,
+    stillGoing: ended === null && activity?.started === true && !activity.exited && downSince === null,
     itemsTried: tried,
     itemsKept: kept,
     itemsRejected: rejected,
     itemsRepaired: repaired,
-    attemptReasons: groupAttemptReasons(allOutcomes),
+    attemptReasons: groupAttemptReasons(outcomes),
     keptPercent: tried === 0 ? null : `${Math.round((kept / tried) * 100)}%`,
     rejectedReasons: [...reasons].map(([code, count]) => ({
       code,
@@ -213,7 +237,7 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
     stoppedBetween: events.filter((e) => e.type === "stopped_between").length,
     needsYou: events.filter((e) => e.type === "needs_you").map((e) => (typeof e.detail === "string" ? e.detail : "")),
     tirionRuns: Math.max(tirionRuns, state.runsUsed),
-    tirionSeconds,
+    tirionSeconds: fixerSeconds(ledger, runId),
     tirionTokens: tirionTokenSum,
     bedrockCalls,
     bedrockTokens,
