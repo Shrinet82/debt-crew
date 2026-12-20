@@ -749,6 +749,46 @@ export function hasAttemptSteps(ledger: Ledger, itemId: string, attempt: number)
   );
 }
 
+export interface AttemptRef {
+  itemId: string;
+  attempt: number;
+}
+
+/**
+ * Copies every step row of one attempt, the `memory` sub-step included, to another (item, attempt).
+ * Rows the target already has are kept. `mapResult` may rewrite a step's result. Returns rows added.
+ */
+export function copyAttemptSteps(
+  ledger: Ledger,
+  from: AttemptRef,
+  to: AttemptRef,
+  mapResult: (step: string, result: Json | null) => Json | null = (_step, result) => result,
+): number {
+  const rows = ledger.db
+    .prepare("SELECT * FROM steps WHERE item_id = ? AND attempt = ? ORDER BY rowid")
+    .all(from.itemId, from.attempt) as RawStep[];
+  const insert = ledger.db.prepare(
+    `INSERT OR IGNORE INTO steps
+       (item_id, attempt, step, status, interrupted_count, result, first_started_utc, finished_utc)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  let added = 0;
+  for (const raw of rows) {
+    const result = mapResult(raw.step, raw.result === null ? null : (JSON.parse(raw.result) as Json));
+    added += insert.run(
+      to.itemId,
+      to.attempt,
+      raw.step,
+      raw.status,
+      raw.interrupted_count,
+      result === null ? null : JSON.stringify(result),
+      raw.first_started_utc,
+      raw.finished_utc,
+    ).changes;
+  }
+  return added;
+}
+
 export function resetAttemptSteps(ledger: Ledger, itemId: string, attempt: number): void {
   ledger.db.prepare("DELETE FROM steps WHERE item_id = ? AND attempt = ?").run(itemId, attempt);
 }
