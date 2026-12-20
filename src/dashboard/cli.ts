@@ -1,9 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { EXIT_CONFIG, type Env } from "../config.js";
+import type { ModelProvider } from "@future-agi/omega-core";
+import { z } from "zod";
+import { CrewChat } from "../agents/crew-chat.js";
+import type { Prices } from "../agents/dispatcher.js";
+import { EXIT_CONFIG, formatIssues, type Env } from "../config.js";
 import { closeLedger } from "../ledger/db.js";
+import { createAgentModel } from "../models.js";
 import { dataDirOf } from "../night.js";
 import { openReadOnlyLedger, readTargetRepo } from "./data.js";
 import { createDashboardServer } from "./server.js";
@@ -12,24 +17,26 @@ export const DEFAULT_PORT = 8787;
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_CONFIG = "debt-crew.config.json";
 export const LOOPBACK_HOSTS: readonly string[] = ["127.0.0.1", "::1", "localhost"];
-export const USAGE = "usage: dashboard [--port <port>] [--host 127.0.0.1|::1|localhost] [--config <file>]\n";
+export const USAGE = "usage: dashboard [--port <port>] [--host 127.0.0.1|::1|localhost] [--config <file>] [--chat]\n";
 
 export interface DashboardArgs {
   port: number;
   host: string;
   config: string;
   configGiven: boolean;
+  /** True with `--chat`; absent otherwise. */
+  chat?: boolean;
 }
 
 export const isLoopback = (host: string): boolean => LOOPBACK_HOSTS.includes(host.toLowerCase());
 
 /** The parsed flags, or null when they are not valid. */
 export function parseDashboardArgs(argv: readonly string[]): DashboardArgs | null {
-  let values: { port?: string; host?: string; config?: string };
+  let values: { port?: string; host?: string; config?: string; chat?: boolean };
   try {
     values = parseArgs({
       args: [...argv],
-      options: { port: { type: "string" }, host: { type: "string" }, config: { type: "string" } },
+      options: { port: { type: "string" }, host: { type: "string" }, config: { type: "string" }, chat: { type: "boolean" } },
     }).values;
   } catch {
     return null;
@@ -41,7 +48,32 @@ export function parseDashboardArgs(argv: readonly string[]): DashboardArgs | nul
     host: values.host ?? DEFAULT_HOST,
     config: values.config ?? DEFAULT_CONFIG,
     configGiven: values.config !== undefined,
+    ...(values.chat === true ? { chat: true } : {}),
   };
+}
+
+export interface ChatModels {
+  agent: string;
+  prices: Prices;
+}
+
+const chatConfigSchema = z.object({
+  models: z.object({
+    agent: z.string().min(1),
+    prices: z.object({ inputPerMillion: z.number().nonnegative(), outputPerMillion: z.number().nonnegative() }),
+  }),
+});
+
+/** `models.agent` and `models.prices` of a config file, or what is wrong; no tokens are needed or read. */
+export function readChatModels(path: string): ChatModels | string {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    return `cannot read config ${path}: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  const parsed = chatConfigSchema.safeParse(raw);
+  return parsed.success ? parsed.data.models : `--chat needs in ${path}:\n${formatIssues(parsed.error.issues).join("\n")}`;
 }
 
 export const urlOf = (host: string, port: number): string => `http://${host.includes(":") ? `[${host}]` : host}:${port}/`;
@@ -53,6 +85,8 @@ export interface DashboardCliOptions {
   cwd: string;
   out: (text: string) => void;
   err: (text: string) => void;
+  /** The chat model provider; `createAgentModel` (Bedrock, credentials from `env`) by default. */
+  makeProvider?: (models: ChatModels, env: Env) => ModelProvider;
 }
 
 export interface RunningDashboard {
@@ -69,6 +103,18 @@ function listen(server: Server, port: number, host: string): Promise<void> {
       ok();
     });
   });
+}
+
+/** The chat provider and prices from the config file, or what is wrong (never a credential value). */
+function chatProvider(configPath: string, o: DashboardCliOptions): { provider: ModelProvider; prices: Prices } | string {
+  const models = readChatModels(configPath);
+  if (typeof models === "string") return models;
+  try {
+    const provider = (o.makeProvider ?? ((m, env) => createAgentModel({ models: m }, env)))(models, o.env);
+    return { provider, prices: models.prices };
+  } catch (e) {
+    return `--chat cannot use models.agent ${models.agent}: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 /** Starts the dashboard, or returns the exit code when it cannot start. */
@@ -90,8 +136,18 @@ export async function runDashboardCli(o: DashboardCliOptions): Promise<RunningDa
   const configPath = resolve(o.cwd, args.config);
   const repo = readTargetRepo(configPath);
   if (repo === null && args.configGiven) o.err(`no target.repo in ${configPath}; PR numbers are shown without links\n`);
+  let chatSetup: { provider: ModelProvider; prices: Prices } | null = null;
+  if (args.chat === true) {
+    const setup = chatProvider(configPath, o);
+    if (typeof setup === "string") {
+      o.err(`${setup}\n`);
+      return { exitCode: EXIT_CONFIG };
+    }
+    chatSetup = setup;
+  }
   const ledger = openReadOnlyLedger(ledgerPath);
-  const server = createDashboardServer({ ledger, repo }, (line) => o.err(`${line}\n`));
+  const chat = chatSetup === null ? null : new CrewChat({ ledger, repo, ...chatSetup, log: (line) => o.out(`${line}\n`) });
+  const server = createDashboardServer({ ledger, repo, chat }, (line) => o.err(`${line}\n`));
   try {
     await listen(server, args.port, args.host);
   } catch (e) {
@@ -103,6 +159,7 @@ export async function runDashboardCli(o: DashboardCliOptions): Promise<RunningDa
   const port = typeof address === "object" && address !== null ? address.port : args.port;
   const url = urlOf(args.host, port);
   o.out(`dashboard on ${url} (read-only ledger ${ledgerPath})\n`);
+  if (chat !== null) o.out(`chat is on with model ${chat.modelId}\n`);
   o.out(`from your machine: ssh -L ${port}:localhost:${port} <vm>, then open http://localhost:${port}/\n`);
   const close = (): Promise<void> =>
     new Promise((done) => {

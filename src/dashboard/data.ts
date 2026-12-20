@@ -275,6 +275,8 @@ function readRuns(ledger: Ledger, runId?: string): RawRun[] {
   return ledger.db.prepare(sql).all(...(runId === undefined ? [] : [runId])) as RawRun[];
 }
 
+export const runExists = (ledger: Ledger, runId: string): boolean => readRuns(ledger, runId).length > 0;
+
 export interface RunRow {
   runId: string;
   kind: string;
@@ -486,6 +488,28 @@ export function buildNow(ledger: Ledger, nowIso?: string): NowPanel {
     current: going ? currentWork(ledger, going.run.runId) : null,
     events,
   };
+}
+
+export interface EventFilter {
+  runId?: string;
+  itemId?: string;
+  limit: number;
+}
+
+/** The newest events, newest first, of one run and/or one item when given. */
+export function listEvents(ledger: Ledger, filter: EventFilter): EventView[] {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (filter.runId !== undefined) {
+    where.push("run_id = ?");
+    args.push(filter.runId);
+  }
+  if (filter.itemId !== undefined) {
+    where.push("item_id = ?");
+    args.push(filter.itemId);
+  }
+  const sql = `SELECT ${EVENT_COLUMNS} FROM events ${where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`} ORDER BY id DESC LIMIT ?`;
+  return (ledger.db.prepare(sql).all(...args, filter.limit) as RawEvent[]).map(toEventView);
 }
 
 export interface StepOutputTail {

@@ -15,6 +15,7 @@ import type {
 } from "./data.js";
 import { rate } from "./data.js";
 import {
+  askHref,
   badge,
   barChart,
   fixed,
@@ -57,6 +58,8 @@ function scopeToggle(base: string, scope: Scope): SafeHtml {
     s === scope ? html`<strong>${text}</strong>` : link(s === "live" ? base : `${base}?bench=1`, text);
   return html`<p class="toggle">${opt("live", "Live runs only")}${opt("all", "Include bench runs")}</p>`;
 }
+
+const askLink = (question: string): SafeHtml => html`<p>${link(askHref(question), "Ask about this")}</p>`;
 
 const reasonCell = (code: string | null): SafeHtml => (code === null ? html`<span class="muted">–</span>` : html`<code>${code}</code>`);
 const num = <T>(head: string, cell: (row: T) => unknown): Column<T> => ({ head, cell, num: true });
@@ -172,7 +175,7 @@ export function runsPage(runs: readonly RunRow[]): PageParts {
 
 export function runPage(d: RunDetail): PageParts {
   const r = d.run;
-  const body = html`<h1>Run ${r.runId}</h1><dl class="facts">
+  const body = html`<h1>Run ${r.runId}</h1>${askLink(`What happened in run ${r.runId}?`)}<dl class="facts">
 <dt>Kind</dt><dd>${r.kind}</dd><dt>Started (UTC)</dt><dd>${time(r.startedUtc)}</dd><dt>Ended (UTC)</dt><dd>${runEnd(r)}</dd>
 <dt>Last event (UTC)</dt><dd>${time(r.lastEventUtc)}</dd>
 <dt>Tried / kept / rejected</dt><dd>${r.tried} / ${r.kept} / ${r.rejected}</dd><dt>Needed a repair</dt><dd>${r.repaired}</dd>
@@ -222,7 +225,7 @@ ${a.diff === null ? html`<p class="muted">No diff stored.</p>` : html`<details o
 export function itemPage(d: ItemDetail): PageParts {
   const i = d.item;
   const copies = d.copies.map((c) => html`<li>${link(itemHref(c.id), c.id)} <span class="muted">${c.label ?? ""} ${c.arm ?? ""}</span></li>`);
-  const body = html`<h1>Item ${i.id}</h1><dl class="facts">
+  const body = html`<h1>Item ${i.id}</h1>${askLink(`What happened on item ${i.id}?`)}<dl class="facts">
 <dt>Rule</dt><dd><code>${i.ruleKey}</code></dd><dt>File</dt><dd>${i.file}</dd>
 <dt>Issue keys</dt><dd>${i.issueKeys.length === 0 ? "–" : i.issueKeys.join(", ")}</dd>
 <dt>Status</dt><dd>${i.status}</dd><dt>Severity</dt><dd>${i.severity ?? "–"}</dd>

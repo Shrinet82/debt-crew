@@ -47,6 +47,7 @@ export const link = (href: string, text: unknown): SafeHtml => html`<a href="${h
 
 export const itemHref = (id: string): string => `/items/${encodeURIComponent(id)}`;
 export const runHref = (id: string): string => `/runs/${encodeURIComponent(id)}`;
+export const askHref = (question: string): string => `/ask?q=${encodeURIComponent(question)}`;
 
 export function prLink(prNumber: number | null, url: string | null): SafeHtml {
   if (prNumber === null) return html`<span class="muted">–</span>`;
@@ -125,12 +126,14 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
   return html`<figure class="chart"><figcaption>${title}</figcaption><svg viewBox="0 0 ${CHART_WIDTH} ${height}" width="100%" role="img" aria-label="${title}">${rows}</svg></figure>`;
 }
 
-export type NavKey = "overview" | "runs" | "run" | "item" | "bench" | "touch";
+export type NavKey = "overview" | "runs" | "run" | "item" | "bench" | "touch" | "ask";
 
 export interface PageParts {
   title: string;
   active: NavKey;
   body: SafeHtml;
+  /** Trusted script for this page, run after the shared one under the same nonce. */
+  script?: string;
 }
 
 const STYLE = `
@@ -172,6 +175,11 @@ details summary{cursor:pointer;color:var(--muted)}
 .attempt{border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin:12px 0}
 dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;margin:0}dl.facts dt{color:var(--muted)}dl.facts dd{margin:0}
 .toggle a,.toggle strong{margin-right:12px}
+.chat{display:flex;flex-direction:column;gap:10px;margin:12px 0;max-width:860px}
+.turn{border:1px solid var(--line);border-radius:8px;padding:6px 12px}.turn p{margin:4px 0}
+.turn.you{background:var(--panel);align-self:flex-end}.turn.error{color:var(--rejected)}
+.answer{white-space:pre-wrap;margin:4px 0}.small{font-size:12px}
+textarea{width:100%;max-width:860px;font:inherit;padding:6px 8px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px}
 `;
 
 /** Polls the JSON API every 5 seconds: the live dot everywhere, the overview and now panels where shown. */
@@ -236,7 +244,7 @@ export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${parts.title} · Debt Crew</title><style nonce="${nonce}">${new SafeHtml(STYLE)}</style></head>
 <body><header><div class="brand"><span id="live" class="dot ${alive ? "on" : "off"}" title="${alive ? "crew looks alive" : "no recent events"}"></span>Debt Crew</div>
-<nav>${item("overview", "/", "Overview")}${item("runs", "/runs", "Runs")}${item("run", nav.latestRunId === null ? null : runHref(nav.latestRunId), "Latest run")}${item("item", nav.latestItemId === null ? null : itemHref(nav.latestItemId), "Latest item")}${item("bench", "/bench", "Benchmarks")}${item("touch", "/touch", "Touch points")}</nav></header>
+<nav>${item("overview", "/", "Overview")}${item("runs", "/runs", "Runs")}${item("run", nav.latestRunId === null ? null : runHref(nav.latestRunId), "Latest run")}${item("item", nav.latestItemId === null ? null : itemHref(nav.latestItemId), "Latest item")}${item("bench", "/bench", "Benchmarks")}${item("touch", "/touch", "Touch points")}${item("ask", "/ask", "Ask")}</nav></header>
 <main>${parts.body}</main>
-<script nonce="${nonce}">${new SafeHtml(SCRIPT)}</script></body></html>`.value;
+<script nonce="${nonce}">${new SafeHtml(SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
 }
