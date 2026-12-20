@@ -741,6 +741,14 @@ export function runHasExited(ledger: Ledger, runId: string): boolean {
   );
 }
 
+/** True when the attempt has any step row, the `memory` sub-step included. */
+export function hasAttemptSteps(ledger: Ledger, itemId: string, attempt: number): boolean {
+  return (
+    ledger.db.prepare("SELECT 1 AS one FROM steps WHERE item_id = ? AND attempt = ? LIMIT 1").get(itemId, attempt) !==
+    undefined
+  );
+}
+
 export function resetAttemptSteps(ledger: Ledger, itemId: string, attempt: number): void {
   ledger.db.prepare("DELETE FROM steps WHERE item_id = ? AND attempt = ?").run(itemId, attempt);
 }

@@ -1,4 +1,12 @@
-import { getFixerState, listEvents, listOutcomes, type Json, type Ledger, type LedgerEvent } from "../ledger/db.js";
+import {
+  getFixerState,
+  listEvents,
+  listOutcomes,
+  type Json,
+  type Ledger,
+  type LedgerEvent,
+  type Outcome,
+} from "../ledger/db.js";
 import { KEEP, REASONS } from "../reasons.js";
 import { toIst } from "../runlog.js";
 
@@ -16,6 +24,31 @@ export interface KeptPr {
   url: string;
 }
 
+export interface ReasonCount {
+  code: string;
+  count: number;
+}
+
+export interface AttemptReasons {
+  attempt: number;
+  reasons: ReasonCount[];
+}
+
+/** Outcome codes per attempt number (KEEP for a kept attempt), attempts in order, codes by first seen. */
+export function groupAttemptReasons(outcomes: readonly Pick<Outcome, "attempt" | "verdict" | "reasonCode">[]): AttemptReasons[] {
+  const byAttempt = new Map<number, Map<string, number>>();
+  for (const o of outcomes) {
+    if (o.attempt < 1) continue;
+    const code = o.verdict === KEEP ? KEEP : (o.reasonCode ?? "UNKNOWN");
+    const counts = byAttempt.get(o.attempt) ?? new Map<string, number>();
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+    byAttempt.set(o.attempt, counts);
+  }
+  return [...byAttempt]
+    .sort(([a], [b]) => a - b)
+    .map(([attempt, counts]) => ({ attempt, reasons: [...counts].map(([code, count]) => ({ code, count })) }));
+}
+
 export interface ReportFacts {
   runId: string;
   kind: string;
@@ -25,6 +58,10 @@ export interface ReportFacts {
   itemsTried: number;
   itemsKept: number;
   itemsRejected: number;
+  /** Items kept after at least one repair round. */
+  itemsRepaired: number;
+  /** Outcome codes of every attempt, per attempt number. */
+  attemptReasons: AttemptReasons[];
   keptPercent: string | null;
   rejectedReasons: RejectedReason[];
   keptPrs: KeptPr[];
@@ -86,15 +123,19 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
   let kept = 0;
   let rejected = 0;
   let tried = 0;
+  let repaired = 0;
   const reasons = new Map<string, number>();
   const keptPrs: KeptPr[] = [];
+  const allOutcomes: Outcome[] = [];
   for (const item of items) {
     const outcomes = listOutcomes(ledger, item.id);
     if (outcomes.length === 0) continue;
     tried++;
+    allOutcomes.push(...outcomes);
     const last = outcomes[outcomes.length - 1]!;
     if (item.status === "kept" || (item.status !== "rejected" && last.verdict === KEEP)) {
       kept++;
+      if (last.attempt > 1) repaired++;
       const pr = ledger.db
         .prepare("SELECT pr_number FROM outcomes WHERE item_id = ? AND pr_number IS NOT NULL ORDER BY attempt DESC")
         .get(item.id) as { pr_number: number } | undefined;
@@ -156,6 +197,8 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
     itemsTried: tried,
     itemsKept: kept,
     itemsRejected: rejected,
+    itemsRepaired: repaired,
+    attemptReasons: groupAttemptReasons(allOutcomes),
     keptPercent: tried === 0 ? null : `${Math.round((kept / tried) * 100)}%`,
     rejectedReasons: [...reasons].map(([code, count]) => ({
       code,

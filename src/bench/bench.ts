@@ -5,16 +5,17 @@ import { parseArgs } from "node:util";
 import { createGithubClient } from "../clients/github.js";
 import { createSonarClient } from "../clients/sonar.js";
 import { ConfigError, EXIT_CONFIG, loadConfig } from "../config.js";
-import { runAttempt } from "../crew/attempt.js";
 import { closeout } from "../crew/closeout.js";
+import { runItemAttempts } from "../crew/repair.js";
 import { targetDir, type CrewEnv } from "../crew/env.js";
 import { prepare } from "../crew/prepare.js";
 import { createRealDeps } from "../crew/steps.js";
-import { canStartAttempt, windowFor } from "../crew/window.js";
+import { canStartAttempt, windowFor, type RunWindow } from "../crew/window.js";
 import {
   closedInRun,
   closeLedger,
   createRun,
+  fixerAvailable,
   getItem,
   insertItem,
   insertSetItems,
@@ -79,6 +80,23 @@ export interface BenchConfig {
   lessons: string | null;
 }
 
+const REPAIR_FLAGS: Readonly<Record<string, number>> = { on: 1, off: 0 };
+
+/** Repair rounds of a run: `--repair on|off` when given, else the configured rounds. */
+export function repairRoundsOf(flag: string | undefined, configured: number): number {
+  return flag === undefined ? configured : (REPAIR_FLAGS[flag] ?? configured);
+}
+
+/** Repair rounds stored at the start of a label's run, or null for runs that did not store them. */
+export function readBenchRepair(ledger: Ledger, label: string): number | null {
+  const row = ledger.db
+    .prepare("SELECT detail FROM events WHERE run_id = ? AND type = 'bench_config' ORDER BY id LIMIT 1")
+    .get(benchRunId(label)) as { detail: string | null } | undefined;
+  if (!row || row.detail === null) return null;
+  const d = JSON.parse(row.detail) as { repair?: unknown };
+  return typeof d.repair === "number" ? d.repair : null;
+}
+
 /** Set and lessons mode stored at the start of a label's run; old runs read as set main. */
 export function readBenchConfig(ledger: Ledger, label: string): BenchConfig {
   const row = ledger.db
@@ -138,6 +156,7 @@ export async function runBench(options: NightOptions): Promise<number> {
       until: { type: "string" },
       set: { type: "string" },
       lessons: { type: "string" },
+      repair: { type: "string" },
     },
   });
   const label = values.label ?? "";
@@ -153,6 +172,11 @@ export async function runBench(options: NightOptions): Promise<number> {
   const lessonsFlag = values.lessons;
   if (lessonsFlag !== undefined && !LESSON_MODES.includes(lessonsFlag)) {
     out("--lessons must be off, promoted or candidate\n");
+    return EXIT_CONFIG;
+  }
+  const repairFlag = values.repair;
+  if (repairFlag !== undefined && !(repairFlag in REPAIR_FLAGS)) {
+    out("--repair must be on or off\n");
     return EXIT_CONFIG;
   }
   const runId = benchRunId(label);
@@ -189,12 +213,14 @@ export async function runBench(options: NightOptions): Promise<number> {
   };
 
   let crew: CrewEnv;
-  let window;
+  let window: RunWindow;
   try {
     const loaded = loadConfig(resolve(values.config ?? "debt-crew.config.json"), options.env);
+    const maxRounds = repairRoundsOf(repairFlag, loaded.repair.maxRounds);
     const config = {
       ...loaded,
-      tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length },
+      repair: { ...loaded.repair, maxRounds },
+      tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length * (1 + maxRounds) },
       memory: { ...loaded.memory, lessons: (lessonsFlag as LessonsMode | undefined) ?? loaded.memory.lessons },
     };
     window = windowFor("test", now(), {
@@ -231,7 +257,7 @@ export async function runBench(options: NightOptions): Promise<number> {
     recordEvent(ledger, {
       runId,
       type: "bench_config",
-      detail: { set: setName, lessons: crew.config.memory.lessons },
+      detail: { set: setName, lessons: crew.config.memory.lessons, repair: crew.config.repair.maxRounds },
     });
   }
   try {
@@ -261,8 +287,11 @@ export async function runBench(options: NightOptions): Promise<number> {
         recordEvent(ledger, { runId, type: "window_end" });
         break;
       }
-      await runAttempt(ledger, deps, { itemId: id, attempt: 1, runId }, {
+      await runItemAttempts(ledger, deps, { itemId: id, runId }, {
         readDetail: (ctx) => readOutcomeDetail(ctx, targetDir(crew)),
+        maxRounds: crew.config.repair.maxRounds,
+        canStartRepair: () =>
+          canStartAttempt(window, now()) && fixerAvailable(ledger, runId, crew.config.tirion.runsPerNight),
       });
       await closeout(ledger, crew, id, runId);
     }

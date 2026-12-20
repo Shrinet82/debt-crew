@@ -1,11 +1,12 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { buildFixerPrompt, type SimilarExample } from "../agents/fixer-prompt.js";
+import { buildFixerPrompt, changedLines, type RetryInput, type SimilarExample } from "../agents/fixer-prompt.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
   cleanKeepNodeModules,
   commitAll,
   diffStat,
+  diffText,
   findTrailerCommit,
   headSha,
   isAncestor,
@@ -26,6 +27,7 @@ import {
   getLessonsByIds,
   getMemoryOutcome,
   getStep,
+  listSteps,
   recordEvent,
   reserveFixerRun,
   setItemStatus,
@@ -36,10 +38,12 @@ import { checkPausedRules } from "../memory/pause.js";
 import { ruleRecord } from "../memory/record.js";
 import { parseOutcomeId, type RetrievedExample } from "../memory/retrieve.js";
 import { CONTEXT_MAX_CHARS } from "../memory/detail.js";
-import { runMemoryStep } from "../memory/stored.js";
+import { failureEvidence } from "../memory/evidence.js";
+import { runMemoryStep, type StoredMemory } from "../memory/stored.js";
 import type { ReasonCode } from "../reasons.js";
 import { decideVerdict, type Checks } from "../verdict.js";
 import { isNotOk, type AttemptDeps, type StepContext } from "./attempt.js";
+import { FIRST_ATTEMPT, previousFixSha } from "./repair.js";
 import {
   BENCH_LABEL,
   branchName,
@@ -158,11 +162,13 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     if (!row) throw new Error(`unknown item ${ctx.itemId}`);
     return row;
   };
-  const startSha = (ctx: StepContext): string => {
+  const baseSha = (ctx: StepContext): string => {
     const sha = itemOf(ctx).baseSha;
     if (!sha) throw new Error(`item ${ctx.itemId} has no base_sha`);
     return sha;
   };
+  /** Where an attempt's worktree starts: the base for the first, the previous fix commit for a repair. */
+  const startSha = (ctx: StepContext): string => previousFixSha(ctx.ledger, ctx.itemId, ctx.attempt) ?? baseSha(ctx);
 
   async function cleanWorktree(worktree: string, sha: string): Promise<void> {
     await resetHard(worktree, sha);
@@ -186,6 +192,25 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     });
   }
 
+  /** A repair reuses the memory step of the first attempt: same examples and lessons, no new retrieval. */
+  function firstMemory(ctx: StepContext): StoredMemory | null {
+    if (ctx.attempt <= FIRST_ATTEMPT) return null;
+    const step = getStep(ctx.ledger, { itemId: ctx.itemId, attempt: FIRST_ATTEMPT, step: "memory" });
+    return step?.status === "done" ? (step.result as unknown as StoredMemory) : null;
+  }
+
+  /** The failure of the previous attempt and the changed lines of its diff against the base. */
+  async function retryInput(ctx: StepContext): Promise<RetryInput> {
+    const previous = ctx.attempt - 1;
+    const reasonCode =
+      asString(asRecord(getStep(ctx.ledger, { itemId: ctx.itemId, attempt: previous, step: "verdict" })?.result).reason_code) ??
+      "UNKNOWN";
+    const failure = failureEvidence(listSteps(ctx.ledger, ctx.itemId, previous), reasonCode);
+    const fixSha = previousFixSha(ctx.ledger, ctx.itemId, ctx.attempt);
+    const diff = fixSha === null ? "" : await diffText(target, baseSha(ctx), fixSha);
+    return { failure, previousDiff: changedLines(diff), reasonCode };
+  }
+
   async function fixed(ctx: StepContext): Promise<StepOutput> {
     const row = itemOf(ctx);
     const worktree = worktreePath(env, ctx.itemId);
@@ -206,7 +231,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const issues = storedIssues(ctx);
     const filePath = join(worktree, row.file);
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
-    const stored = await runMemoryStep(ctx, {
+    const stored = firstMemory(ctx) ?? await runMemoryStep(ctx, {
       memoryIndex: env.memoryIndex,
       withMemory: env.withMemory !== false && row.benchArm !== "without",
       ruleKey: row.ruleKey,
@@ -233,6 +258,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       ruleName: row.ruleKey,
       limits: cfg.limits,
       ruleRecord: ruleRecord(ctx.ledger, row.ruleKey),
+      ...(ctx.attempt > FIRST_ATTEMPT ? { retry: await retryInput(ctx) } : {}),
     });
     const promptFile = resolve(env.dataDir, "prompts", `${ctx.itemId}-${ctx.attempt}.md`);
     const resultFile = resolve(env.dataDir, "results", `${ctx.itemId}-${ctx.attempt}.json`);
@@ -316,7 +342,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       tails[name] = tail(res.output);
       if (res.exitCode !== 0) break;
     }
-    const stat = await diffStat(worktree, startSha(ctx));
+    const stat = await diffStat(worktree, baseSha(ctx));
     const outOfScope = outOfScopeFiles(stat.files, row.file);
     const checks: Checks = {
       buildExit: exits.build,
@@ -471,6 +497,11 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
 
   return {
     async claimed(ctx) {
+      if (ctx.attempt > FIRST_ATTEMPT) {
+        // A repair works on the issues the first attempt claimed.
+        const first = getStep(ctx.ledger, { itemId: ctx.itemId, attempt: FIRST_ATTEMPT, step: "claimed" })?.result ?? null;
+        if (first !== null && !isNotOk(first)) return { result: first };
+      }
       const row = itemOf(ctx);
       const paused = checkPausedRules(ctx.ledger, ctx.runId ?? row.runId, new Date(now()));
       if (paused.some((p) => p.ruleKey === row.ruleKey)) {
@@ -500,6 +531,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       const path = worktreePath(env, ctx.itemId);
       const sha = startSha(ctx);
       await worktreeAdd(target, path, sha);
+      if (ctx.attempt > FIRST_ATTEMPT) await cleanWorktree(path, sha);
       ensureExcluded(target, "/node_modules");
       linkNodeModules(target, path);
       return { result: { ok: true, path, startSha: sha } };
