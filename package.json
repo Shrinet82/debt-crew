@@ -6,6 +6,9 @@
   "engines": {
     "node": ">=22.18"
   },
+  "bin": {
+    "debt-crew": "dist/cli/debt-crew.js"
+  },
   "scripts": {
     "build": "tsc && cp src/ledger/schema.sql dist/ledger/schema.sql",
     "typecheck": "tsc --noEmit",
