@@ -4,6 +4,7 @@ import { EXIT_CONFIG } from "../config.js";
 import { closeout } from "../crew/closeout.js";
 import { runItemAttempts } from "../crew/repair.js";
 import { targetDir } from "../crew/env.js";
+import { DEFAULT_HINT, HINT_NAMES, isHintName } from "../agents/hints.js";
 import { prepare } from "../crew/prepare.js";
 import { createRealDeps } from "../crew/steps.js";
 import { canStartAttempt } from "../crew/window.js";
@@ -101,12 +102,24 @@ export function readBenchConfigDetail(ledger: Ledger, label: string): Record<str
   return typeof d === "object" && d !== null && !Array.isArray(d) ? (d as Record<string, unknown>) : null;
 }
 
-/** "repair" for a repair replay run, "pairs" for a with/without run, null when the label has no run config. */
+/** Kind of a hint compare run in its `bench_config` event. */
+export const HINT_KIND = "prompt_hint";
+
+/** "repair" for a repair replay run, "prompt_hint" for a hint compare run, "pairs" for a with/without run, null when the label has no run config. */
 export function readBenchKind(ledger: Ledger, label: string): string | null {
   const d = readBenchConfigDetail(ledger, label);
   if (d === null) return null;
-  return d.kind === REPAIR_KIND ? REPAIR_KIND : "pairs";
+  if (d.kind === REPAIR_KIND) return REPAIR_KIND;
+  return d.kind === HINT_KIND ? HINT_KIND : "pairs";
 }
+
+/** The hint variant a hint compare run put in its with arm, or null for any other run. */
+export function readBenchHint(ledger: Ledger, label: string): string | null {
+  const d = readBenchConfigDetail(ledger, label);
+  return d !== null && d.kind === HINT_KIND && typeof d.variant === "string" ? d.variant : null;
+}
+
+const COMPARE_MODES: readonly string[] = ["hint"];
 
 /** Set and lessons mode stored at the start of a label's run; old runs read as set main. */
 export function readBenchConfig(ledger: Ledger, label: string): BenchConfig {
@@ -168,6 +181,8 @@ export async function runBench(options: NightOptions): Promise<number> {
       set: { type: "string" },
       lessons: { type: "string" },
       repair: { type: "string" },
+      compare: { type: "string" },
+      variant: { type: "string" },
     },
   });
   const label = values.label ?? "";
@@ -190,6 +205,17 @@ export async function runBench(options: NightOptions): Promise<number> {
     out("--repair must be on or off\n");
     return EXIT_CONFIG;
   }
+  const compareFlag = values.compare;
+  if (compareFlag !== undefined && !COMPARE_MODES.includes(compareFlag)) {
+    out("--compare must be hint\n");
+    return EXIT_CONFIG;
+  }
+  const hintMode = compareFlag === "hint";
+  const variant = values.variant;
+  if (hintMode ? !isHintName(variant) || variant === DEFAULT_HINT : variant !== undefined) {
+    out(hintMode ? `--variant must be one of ${HINT_NAMES.filter((n) => n !== DEFAULT_HINT).join(", ")}\n` : "--variant needs --compare hint\n");
+    return EXIT_CONFIG;
+  }
   const runId = benchRunId(label);
   let reserved: string[] = [];
   const started = startBenchRun(
@@ -197,7 +223,13 @@ export async function runBench(options: NightOptions): Promise<number> {
     { runId, label, config: values.config, until: values.until },
     {
       refuse: (ledger) => {
-        if (readBenchKind(ledger, label) === REPAIR_KIND) return `label ${label} is a repair replay run\n`;
+        const existing = readBenchKind(ledger, label);
+        if (existing === REPAIR_KIND) return `label ${label} is a repair replay run\n`;
+        if (existing === HINT_KIND && !hintMode) return `label ${label} is a hint compare run\n`;
+        if (existing !== null && existing !== HINT_KIND && hintMode) return `label ${label} is a with/without bench run\n`;
+        if (hintMode && existing === HINT_KIND && readBenchHint(ledger, label) !== variant) {
+          return `label ${label} compares another hint variant\n`;
+        }
         reserved = listSetItems(ledger, setName);
         return reserved.length === 0 ? `no reserved items in set ${setName}; run bench:reserve first\n` : null;
       },
@@ -207,7 +239,10 @@ export async function runBench(options: NightOptions): Promise<number> {
           ...loaded,
           repair: { ...loaded.repair, maxRounds },
           tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length * (1 + maxRounds) },
-          memory: { ...loaded.memory, lessons: (lessonsFlag as LessonsMode | undefined) ?? loaded.memory.lessons },
+          memory: {
+            ...loaded.memory,
+            lessons: (lessonsFlag as LessonsMode | undefined) ?? (hintMode ? "off" : loaded.memory.lessons),
+          },
         };
       },
     },
@@ -219,9 +254,15 @@ export async function runBench(options: NightOptions): Promise<number> {
     recordEvent(ledger, {
       runId,
       type: "bench_config",
-      detail: { set: setName, lessons: crew.config.memory.lessons, repair: crew.config.repair.maxRounds },
+      detail: {
+        ...(hintMode ? { kind: HINT_KIND, variant: variant as string } : {}),
+        set: setName,
+        lessons: crew.config.memory.lessons,
+        repair: crew.config.repair.maxRounds,
+      },
     });
   }
+  if (hintMode) crew.compareHint = variant as string;
   try {
     await startupRepair(
       ledger,

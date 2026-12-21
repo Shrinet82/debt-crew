@@ -1,3 +1,4 @@
+import { readBenchHint } from "../bench/bench.js";
 import { buildCheckpoint } from "../bench/report.js";
 import { buildRepairReport } from "../bench/repair-report.js";
 import {
@@ -23,7 +24,13 @@ import {
 export const REPAIR_ADOPT_MIN = 0.1;
 export const REPAIR_MIN_N = 15;
 
+ /*
+ * prompt_hint: the with arm is the hint variant, the without arm the baseline; the same verdict rule as
+ * lessons applies: memory_helps (the variant wins) adopts the variant, harm_signal rejects, anything else
+ * stays a candidate.
+ */
 export const REPAIR_NAME = "Repair loop";
+export const HINT_NAME_PREFIX = "Prompt hint";
 export const LESSONS_NAME = "Lessons memory";
 
 export interface Evidence {
@@ -58,6 +65,11 @@ export function lessonsRule(verdict: string): Rule {
   if (verdict === "memory_helps") return { status: "adopted", note: "memory_helps" };
   if (verdict === "harm_signal") return { status: "rejected", note: "harm_signal" };
   return { status: "candidate", note: verdict };
+}
+
+/** The prompt hint rule applied to a hint-versus-baseline verdict. */
+export function hintRule(verdict: string): Rule {
+  return lessonsRule(verdict);
 }
 
 export interface AdaptationDecision {
@@ -110,17 +122,37 @@ export function decideFromEvidence(ledger: Ledger, kind: "lessons" | "repair", l
   return { adaptation, status: adaptation.status, repeated: !created, note: adaptation.note ?? "" };
 }
 
+function decideHint(ledger: Ledger, label: string): AdaptationDecision {
+  const variant = readBenchHint(ledger, label);
+  if (variant === null) {
+    return { adaptation: null, status: "candidate", repeated: false, note: `label ${label} is not a hint compare run` };
+  }
+  const evidence = lessonsEvidence(ledger, label);
+  const rule = hintRule(evidence.verdict ?? "inconclusive");
+  const { adaptation, created } = recordAdaptation(ledger, {
+    kind: "prompt_hint",
+    name: `${HINT_NAME_PREFIX} ${variant}`,
+    params: { variant, label },
+    status: rule.status,
+    evidenceLabel: label,
+    verdict: evidence.verdict,
+    effect: evidence.effect,
+    ciLow: evidence.ciLow,
+    ciHigh: evidence.ciHigh,
+    n: evidence.n,
+    note: rule.note,
+  });
+  return { adaptation, status: adaptation.status, repeated: !created, note: adaptation.note ?? "" };
+}
+
 /**
  * Decides the adaptation of a kind from a bench label's evidence and records it. Safe to repeat: a label
- * already decided returns the recorded decision. `prompt_hint` has no rule yet and records nothing.
+ * already decided returns the recorded decision.
  */
 export function decideAdaptation(ledger: Ledger, kind: AdaptationKind, label: string): AdaptationDecision {
-  if (kind === "prompt_hint") {
-    // Stub: the prompt hint A/B arrives with brief 37; until then nothing is decided or recorded.
-    return { adaptation: null, status: "candidate", repeated: false, note: "prompt_hint has no pre-registered rule yet" };
-  }
   const previous = getAdaptation(ledger, kind, label);
   if (previous) return { adaptation: previous, status: previous.status, repeated: true, note: previous.note ?? "" };
+  if (kind === "prompt_hint") return decideHint(ledger, label);
   return decideFromEvidence(ledger, kind, label, loadEvidence(ledger, kind, label));
 }
 

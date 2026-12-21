@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildFixerPrompt, changedLines, type RetryInput, type SimilarExample } from "../agents/fixer-prompt.js";
+import { DEFAULT_HINT } from "../agents/hints.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
   cleanKeepNodeModules,
@@ -234,7 +235,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
     const stored = firstMemory(ctx) ?? await runMemoryStep(ctx, {
       memoryIndex: env.memoryIndex,
-      withMemory: env.withMemory !== false && row.benchArm !== "without",
+      withMemory: env.withMemory !== false && (env.compareHint !== undefined || row.benchArm !== "without"),
       ruleKey: row.ruleKey,
       file: row.file,
       issueMessages: issues.map((i) => i.message),
@@ -253,6 +254,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       similar,
       lessons: getLessonsByIds(ctx.ledger, stored.lessonIds ?? []).map((l) => l.text),
       withMemory: stored.withMemory,
+      hint: env.compareHint === undefined ? env.hint : row.benchArm === "with" ? env.compareHint : DEFAULT_HINT,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),

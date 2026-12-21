@@ -26,6 +26,7 @@
     "lessons:retire": "node dist/cli/lessons-retire.js",
     "lessons:gate": "node dist/cli/lessons-gate.js",
     "adapt:gate": "node dist/cli/adapt-gate.js",
+    "adapt:propose": "node dist/cli/adapt-propose.js",
     "adapt:list": "node dist/cli/adapt-list.js",
     "dispatcher:once": "node dist/cli/dispatcher-once.js",
     "report": "node dist/report-cli.js",

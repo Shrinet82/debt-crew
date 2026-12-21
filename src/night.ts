@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { effectiveRepairRounds } from "./adapt/effective.js";
+import { effectiveHint, effectiveRepairRounds } from "./adapt/effective.js";
 import { PS_BIN } from "./system-bins.js";
 import { planQueue } from "./agents/dispatcher.js";
 import { createAgentModel } from "./models.js";
@@ -288,11 +288,12 @@ export async function runNight(options: NightOptions): Promise<number> {
     recordEvent(ledger, { runId, type: "stopped_between", detail: { from: stoppedAt, to: ledger.now() } });
   }
   const repairRounds = effectiveRepairRounds(ledger, config.repair);
+  const hint = effectiveHint(ledger);
   const version = await (options.tirionVersion ?? tirionVersionDefault)(config.tirion.bin);
   recordEvent(ledger, {
     runId,
     type: "process_started",
-    detail: { pid: process.pid, tirionVersion: firstLine(version), repairRounds },
+    detail: { pid: process.pid, tirionVersion: firstLine(version), repairRounds, hint },
   });
   let inFlight: string | null = null;
   stopHeartbeat = startHeartbeat(
@@ -318,6 +319,7 @@ export async function runNight(options: NightOptions): Promise<number> {
       repoRoot: options.repoRoot,
       dataDir,
       workDir: config.workDir,
+      hint,
       window: { drainBy: window.drainBy, attemptCutoff: window.attemptCutoff },
       github:
         options.clients?.github ??

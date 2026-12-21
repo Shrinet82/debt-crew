@@ -18,7 +18,7 @@ function main(): number {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   const ledger = openLedger(join(repoRoot, ".nightshift", "ledger.sqlite"));
   try {
-    if (kind !== "prompt_hint" && !runHasExited(ledger, benchRunId(label))) {
+    if (!runHasExited(ledger, benchRunId(label))) {
       process.stderr.write(`label ${label} has no finished bench run\n`);
       return 1;
     }
