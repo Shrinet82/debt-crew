@@ -293,11 +293,37 @@ function matchesItem(r: ItemResult, input: ToolInput): boolean {
   );
 }
 
+/** The PR number a value names (`69`, "69", "#69"), or null when it is not one. */
+export function parsePr(v: unknown): number | null {
+  const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim().replace(/^#/, "") : "";
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** The ids of the items whose final or any attempt has this PR number, in ledger order. */
+function itemIdsOfPr(d: ChatData, pr: number): string[] {
+  const rows = d.ledger.db.prepare("SELECT DISTINCT item_id FROM outcomes WHERE pr_number = ? ORDER BY rowid").all(pr) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+/** The item an id names: the id itself when the ledger has it, else the item of the PR it reads as (`#69`, `69`). */
+export function resolveItemId(d: ChatData, raw: unknown): { id: string; resolvedFrom?: "pr" } {
+  const id = String(raw);
+  if (getItem(d.ledger, id) !== undefined) return { id };
+  const pr = parsePr(id);
+  const found = pr === null ? undefined : itemIdsOfPr(d, pr)[0];
+  return found === undefined ? { id } : { id: found, resolvedFrom: "pr" };
+}
+
 function findItems(d: ChatData, input: ToolInput): unknown {
   const runId = str(input, "runId");
+  const pr = input.pr === undefined ? null : parsePr(input.pr);
+  if (input.pr !== undefined && pr === null) return { total: 0, truncated: false, items: [], note: "pr is not a PR number" };
+  const prItems = pr === null ? null : new Set(itemIdsOfPr(d, pr));
   const all = runId === undefined ? listItemResults(d.ledger, { kinds: ALL_KINDS }) : getRunDetail(d.ledger, runId, d.repo)?.items;
   if (all === undefined) return null;
-  const matches = all.filter((r) => matchesItem(r, input));
+  const matches = all.filter((r) => matchesItem(r, input) && (prItems === null || prItems.has(r.id) || r.prNumber === pr));
   const limit = limitOf(input);
   return { total: matches.length, truncated: matches.length > limit, items: matches.slice(0, limit) };
 }
@@ -333,12 +359,12 @@ function issueMessages(text: string | null | undefined): string[] {
 
 /** The code change of an item's final (or given) attempt: diff as `patch` cut at 4,000 characters, file, rule, issue messages, lines changed. */
 function itemPatch(d: ChatData, input: ToolInput): unknown {
-  const itemId = String(input.itemId);
+  const { id: itemId, resolvedFrom } = resolveItemId(d, input.itemId);
   const detail = getItemDetail(d.ledger, itemId, d.repo);
   if (detail === null) return null;
   const want = typeof input.attempt === "number" && Number.isFinite(input.attempt) ? Math.floor(input.attempt) : null;
   const attempt = want === null ? (detail.attempts.findLast((a) => a.verdict !== null) ?? detail.attempts.at(-1)) : detail.attempts.find((a) => a.attempt === want);
-  const base = { itemId, ruleKey: detail.item.ruleKey, file: detail.item.file };
+  const base = { itemId, ...(resolvedFrom === undefined ? {} : { resolvedFrom }), ruleKey: detail.item.ruleKey, file: detail.item.file };
   if (attempt === undefined) return { ...base, attempt: want, patch: null, truncated: false, note: "the item has no such attempt" };
   const row = d.ledger.db.prepare("SELECT issue_messages FROM outcomes WHERE item_id = ? AND attempt = ?").get(itemId, attempt.attempt) as
     | { issue_messages: string | null }
@@ -360,7 +386,12 @@ function itemPatch(d: ChatData, input: ToolInput): unknown {
   };
 }
 
-const itemOrPatch = (d: ChatData, input: ToolInput): unknown => (input.diff === true ? itemPatch(d, input) : getItemDetail(d.ledger, String(input.itemId), d.repo));
+function itemOrPatch(d: ChatData, input: ToolInput): unknown {
+  if (input.diff === true) return itemPatch(d, input);
+  const { id, resolvedFrom } = resolveItemId(d, input.itemId);
+  const detail = getItemDetail(d.ledger, id, d.repo);
+  return detail === null || resolvedFrom === undefined ? detail : { ...detail, resolvedFrom };
+}
 
 const eventsMissing = (input: ToolInput): string =>
   [input.runId === undefined ? "" : `run ${String(input.runId)}`, input.itemId === undefined ? "" : `item ${String(input.itemId)}`]
@@ -398,7 +429,7 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: "get_item",
     description:
-      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events. For the code change itself (before/after, how it was fixed) set diff to true: it returns the final attempt's patch (or that of `attempt`) with file, rule, issue messages and lines changed; the patch is cut at 4,000 characters (truncated: true).",
+      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events. For the code change itself (before/after, how it was fixed) set diff to true: it returns the final attempt's patch (or that of `attempt`) with file, rule, issue messages and lines changed; the patch is cut at 4,000 characters (truncated: true). PR numbers (`#69`) are not item ids: use find_items({ pr }) first, then this tool; an id that is not an item but reads as a PR number is resolved through the PR (resolvedFrom: \"pr\").",
     properties: {
       itemId: ITEM_ID,
       diff: { type: "boolean", description: "Return only the code change of one attempt (patch, file, rule, issue messages, lines changed)." },
@@ -411,13 +442,14 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: "find_items",
     description:
-      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt.",
+      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt. To find the item of a PR number (`#69`) pass pr.",
     properties: {
       runId: RUN_ID,
       rule: { type: "string", description: "Exact Sonar rule key, such as typescript:S1854." },
       file: { type: "string", description: "Part of the file path." },
       verdict: { type: "string", enum: ["KEEP", "REJECT", "NONE"], description: "Final verdict; NONE for items with no outcome yet." },
       reason: { type: "string", description: "Reason code of the final attempt, such as TEST_FAIL." },
+      pr: { type: ["integer", "string"], description: "A PR number such as 69 or \"#69\": items whose final or any attempt has that PR." },
       limit: LIMIT,
     },
     run: findItems,

@@ -50,7 +50,8 @@ function codeSpan(code: string, ctx: Ctx): SafeHtml {
   return html`<code>${code}</code>`;
 }
 
-const INLINE = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*/g;
+// a code span neither starts nor ends with a space, so a stray backtick is not paired with a later one
+const INLINE = /`([^`\s](?:[^`\n]*[^`\s])?)`|\[([^\]\n]+)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*/g;
 
 function markdownLink(text: string, url: string, ctx: Ctx): Piece {
   return allowedHref(url, ctx.repo) ? html`<a href="${url}" rel="noreferrer">${text}</a>` : `${text} (${url})`;
