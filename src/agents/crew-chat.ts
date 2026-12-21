@@ -32,7 +32,7 @@ import { parseRange } from "../dashboard/range.js";
 import { buildReports } from "../dashboard/reports.js";
 import { buildUnseen } from "../dashboard/seen.js";
 import { buildUsage } from "../dashboard/usage.js";
-import { getItem, type Ledger } from "../ledger/db.js";
+import { getItem, listAdaptations, type Ledger } from "../ledger/db.js";
 import { costUsd, type Prices } from "./dispatcher.js";
 
 export const MAX_QUESTION_CHARS = 500;
@@ -517,7 +517,15 @@ export const GET_REPORT_TOOL: ToolSpec = {
 };
 
 /** Every tool the chat agent can call. */
-const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL, GET_REPORT_TOOL];
+/** Read-only: the same adaptations as the dashboard's Self-improvement page. */
+export const GET_ADAPTATIONS_TOOL: ToolSpec = {
+  name: "get_adaptations",
+  description:
+    "How the crew changes itself: every adaptation (lessons, repair loop, prompt hint), newest first, with status (candidate, adopted, rejected, retired), the benchmark label that is its evidence, verdict, effect, 95% interval and n. Use for whether a change was adopted and why.",
+  run: (d) => ({ rows: listAdaptations(d.ledger) }),
+};
+
+const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL, GET_REPORT_TOOL, GET_ADAPTATIONS_TOOL];
 
 /** The tool calls, ids seen and stop reason of one question. */
 class ChatSession {

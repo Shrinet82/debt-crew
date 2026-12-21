@@ -250,7 +250,7 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
 }
 
 /** The page's place in the nav; `run` resolves to Live or Runs, `item` and `none` mark no entry. */
-export type NavKey = "overview" | "live" | "runs" | "reports" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
+export type NavKey = "overview" | "live" | "runs" | "reports" | "run" | "item" | "bench" | "adapt" | "touch" | "ask" | "usage" | "none";
 
 export interface Crumb {
   label: string;
@@ -305,6 +305,7 @@ export function navEntries(liveRunId: string | null, qs = "", unseen = 0): NavEn
     { key: "runs", href: withQuery("/runs", qs), label: "Runs", icon: "runs", count: unseen },
     { key: "reports", href: withQuery("/reports", qs), label: "Reports", icon: "reports" },
     { key: "bench", href: "/bench", label: "Benchmarks", icon: "bench" },
+    { key: "adapt", href: "/adapt", label: "Self-improvement", icon: "bench" },
     { key: "touch", href: withQuery("/touch", qs), label: "Touch points", icon: "touch" },
     { key: "ask", href: "/ask", label: "Ask the crew", icon: "ask" },
   ];

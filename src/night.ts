@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { effectiveRepairRounds } from "./adapt/effective.js";
 import { PS_BIN } from "./system-bins.js";
 import { planQueue } from "./agents/dispatcher.js";
 import { createAgentModel } from "./models.js";
@@ -286,11 +287,12 @@ export async function runNight(options: NightOptions): Promise<number> {
   if (stoppedAt !== null) {
     recordEvent(ledger, { runId, type: "stopped_between", detail: { from: stoppedAt, to: ledger.now() } });
   }
+  const repairRounds = effectiveRepairRounds(ledger, config.repair);
   const version = await (options.tirionVersion ?? tirionVersionDefault)(config.tirion.bin);
   recordEvent(ledger, {
     runId,
     type: "process_started",
-    detail: { pid: process.pid, tirionVersion: firstLine(version) },
+    detail: { pid: process.pid, tirionVersion: firstLine(version), repairRounds },
   });
   let inFlight: string | null = null;
   stopHeartbeat = startHeartbeat(
@@ -367,7 +369,7 @@ export async function runNight(options: NightOptions): Promise<number> {
           if (!crashed) {
             await runItemAttempts(ledger, deps, { itemId: item.id, runId }, {
               readDetail: (ctx) => readOutcomeDetail(ctx, targetDir(crew)),
-              maxRounds: config.repair.maxRounds,
+              maxRounds: repairRounds,
               canStartRepair: () =>
                 canStartAttempt(window, now()) && fixerAvailable(ledger, runId, config.tirion.runsPerNight),
             });

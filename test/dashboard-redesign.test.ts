@@ -40,7 +40,7 @@ const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;
 const navOf = (text: string): string => /<nav>([\s\S]*?)<\/nav>/.exec(text)?.[1] ?? "";
 
 describe("shell", () => {
-  it("renders the sidebar nav with all seven entries and marks the active one", () => {
+  it("renders the sidebar nav with all eight entries and marks the active one", () => {
     const text = page({ active: "bench" });
     const nav = navOf(text);
     for (const [label, href] of [
@@ -48,13 +48,14 @@ describe("shell", () => {
       ["Live", `/runs/${NIGHT_2}`],
       ["Runs", "/runs"],
       ["Benchmarks", "/bench"],
+      ["Self-improvement", "/adapt"],
       ["Touch points", "/touch"],
       ["Ask the crew", "/ask"],
       ["Reports", "/reports"],
     ]) {
       expect(nav).toContain(`href="${href}" title="${label}"`);
     }
-    expect(count(nav, /<li>/g)).toBe(7);
+    expect(count(nav, /<li>/g)).toBe(8);
     expect(count(nav, /aria-current="page"/g)).toBe(1);
     expect(nav).toContain('href="/bench" title="Benchmarks" aria-current="page"');
     expect(nav).not.toContain("Latest item");

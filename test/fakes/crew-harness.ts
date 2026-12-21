@@ -109,7 +109,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         runsPerNight: options.runsPerNight ?? 15,
         timeoutSeconds: 60,
       },
-      ...(options.repairRounds === undefined ? {} : { repair: { maxRounds: options.repairRounds } }),
+      repair: { ...(options.repairRounds === undefined ? {} : { maxRounds: options.repairRounds }), requireAdoption: false },
     }),
   );
 

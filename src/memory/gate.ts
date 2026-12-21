@@ -1,3 +1,4 @@
+import { decideAdaptation } from "../adapt/gate.js";
 import { benchRunId } from "../bench/bench.js";
 import { buildCheckpoint } from "../bench/report.js";
 import { listEvents, listLessons, recordEvent, setLessonStatus, type Ledger } from "../ledger/db.js";
@@ -24,6 +25,7 @@ export function runLessonGate(ledger: Ledger, label: string): GateResult {
   const previous = listEvents(ledger, runId).find((e) => e.type === "lesson_gate");
   const report = buildCheckpoint(ledger, label);
   const { verdict, effect, pHelps } = report.stats;
+  decideAdaptation(ledger, "lessons", label);
   if (previous) {
     const d = (previous.detail ?? {}) as { lessonIds?: string[]; promoted?: boolean };
     return {
