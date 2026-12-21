@@ -1,6 +1,7 @@
 import { runMachineChecks, printChecks, requiredPassed } from "./checks.js";
 import { printDoctor, runDoctor, type DoctorDeps } from "./doctor.js";
 import { createOutput } from "./output.js";
+import { makeLiveValidator, runWizard, type SetupFlags, type WizardDeps } from "./wizard.js";
 
 export interface CliIo {
   out: (text: string) => void;
@@ -9,38 +10,79 @@ export interface CliIo {
   env: Record<string, string | undefined>;
 }
 
-export type CliDeps = DoctorDeps;
+export type CliDeps = DoctorDeps & { wizard?: WizardDeps };
 
 export const EXIT_USAGE = 64;
 
 export const HELP_TEXT = `Usage: debt-crew <command> [options]
 
 Commands:
-  setup     check this machine and set up the crew (more steps coming)
-  doctor    re-run every check; --json for machine output
+  setup     check this machine, ask questions, validate secrets, write the files (more steps coming)
+  doctor    re-run every check; --json for machine output, --live to validate secrets online
   help      show this text
 
 Options:
   --tirion-bin <path>   path to the Tirion binary
+
+Setup without questions (setup --yes):
+  --repo <owner/name>  --sonar-org <org>  --sonar-project <key>  --window HH:MM-HH:MM
+  --runs <n>  --tirion-model <name>  --tirion-profile <name>  --crew-repo <owner/name>
+  --mention <login>  --no-systemd  --skip-dry-run
+  Secrets come from the environment: GITHUB_TOKEN, SONAR_TOKEN, AWS_PROFILE (or the AWS key set),
+  and optionally DISCORD_WEBHOOK_URL.
 `;
 
-export function parseArgs(argv: readonly string[]): { command: string; json: boolean; tirionBin?: string } {
-  let json = false;
-  let tirionBin: string | undefined;
+export interface ParsedArgs extends SetupFlags {
+  command: string;
+  json: boolean;
+  live?: boolean;
+}
+
+const VALUE_FLAGS: Record<string, keyof SetupFlags> = {
+  "--tirion-bin": "tirionBin",
+  "--repo": "repo",
+  "--sonar-org": "sonarOrg",
+  "--sonar-project": "sonarProject",
+  "--window": "window",
+  "--runs": "runs",
+  "--tirion-model": "tirionModel",
+  "--tirion-profile": "tirionProfile",
+  "--crew-repo": "crewRepo",
+  "--mention": "mention",
+};
+
+const SWITCH_FLAGS: Record<string, "yes" | "noSystemd" | "skipDryRun" | "live"> = {
+  "--yes": "yes",
+  "-y": "yes",
+  "--no-systemd": "noSystemd",
+  "--skip-dry-run": "skipDryRun",
+  "--live": "live",
+};
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  const parsed: ParsedArgs = { command: "help", json: false };
+  const values = parsed as unknown as Record<string, string | boolean | undefined>;
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
-    if (a === "--json") json = true;
-    else if (a === "--tirion-bin") tirionBin = argv[++i];
+    const valueKey = VALUE_FLAGS[a];
+    const switchKey = SWITCH_FLAGS[a];
+    if (a === "--json") parsed.json = true;
+    else if (valueKey) values[valueKey] = argv[++i];
+    else if (switchKey) values[switchKey] = true;
     else rest.push(a);
   }
-  return { command: rest[0] ?? "help", json, tirionBin };
+  parsed.command = rest[0] ?? "help";
+  return parsed;
 }
 
 export async function runCli(argv: readonly string[], io: CliIo, deps: CliDeps): Promise<number> {
   const args = parseArgs(argv);
   const out = createOutput({ write: io.out, isTTY: io.isTTY, env: io.env });
-  const withBin = args.tirionBin ? { ...deps, tirionBin: args.tirionBin } : deps;
+  let withBin: CliDeps = args.tirionBin ? { ...deps, tirionBin: args.tirionBin } : deps;
+  if (args.live && deps.wizard) {
+    withBin = { ...withBin, liveValidate: makeLiveValidator(deps.wizard) };
+  }
   if (args.command === "help" || args.command === "--help" || args.command === "-h") {
     io.out(HELP_TEXT);
     return 0;
@@ -60,8 +102,11 @@ export async function runCli(argv: readonly string[], io: CliIo, deps: CliDeps):
       out.text("\nFix the failed checks above, then run setup again.");
       return 1;
     }
-    out.text("\nnext steps not built yet");
-    return 0;
+    if (!withBin.wizard) {
+      out.text("\nnext steps not built yet");
+      return 0;
+    }
+    return runWizard(withBin.wizard, { out, env: io.env }, args);
   }
   io.err(`unknown command: ${args.command}\n\n${HELP_TEXT}`);
   return EXIT_USAGE;
