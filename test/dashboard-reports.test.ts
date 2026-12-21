@@ -124,7 +124,7 @@ describe("reports", () => {
     const res = await get("/reports/download?from=2026-12-02&to=2026-12-02&format=csv");
     expect(res.headers.get("content-type")).toBe("text/csv; charset=utf-8");
     const lines = (await res.text()).trim().split("\r\n");
-    expect(lines[0]).toBe("night,run id,item id,rule,file,final verdict,reason,attempts,PR,time to fix (s),tokens,cost (USD),lines changed");
+    expect(lines[0]).toBe("night,run id,item id,retry of,rule,file,final verdict,reason,attempts,PR,time to fix (s),tokens,cost (USD),lines changed");
     expect(lines).toHaveLength(4);
     expect(lines.filter((l) => l.startsWith(`2026-12-02,${NIGHT_1},`))).toHaveLength(3);
   });

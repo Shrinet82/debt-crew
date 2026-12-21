@@ -82,6 +82,8 @@ export interface ItemResult {
   ruleKey: string;
   file: string;
   benchOf: string | null;
+  /** The rejected item this one is a fresh retry of. */
+  retryOf: string | null;
   attempts: number;
   verdict: string | null;
   reasonCode: string | null;
@@ -98,6 +100,7 @@ interface ItemMeta {
   ruleKey: string;
   file: string;
   benchOf: string | null;
+  retryOf: string | null;
 }
 
 /** What item results are built from, read once. */
@@ -113,7 +116,7 @@ interface ResultSources {
 
 function loadSources(ledger: Ledger): ResultSources {
   const items = ledger.db
-    .prepare("SELECT id, run_id AS scoutRunId, rule_key AS ruleKey, file, bench_of AS benchOf FROM items ORDER BY rowid")
+    .prepare("SELECT id, run_id AS scoutRunId, rule_key AS ruleKey, file, bench_of AS benchOf, retry_of AS retryOf FROM items ORDER BY rowid")
     .all() as ItemMeta[];
   const runs = ledger.db.prepare("SELECT run_id AS runId, kind FROM runs").all() as { runId: string; kind: string }[];
   return {
@@ -134,6 +137,7 @@ function toItemResult(item: ItemMeta, runId: string, kind: string, all: readonly
     ruleKey: item.ruleKey,
     file: item.file,
     benchOf: item.benchOf,
+    retryOf: item.retryOf,
     attempts: last?.attempt ?? 0,
     verdict: last?.verdict ?? null,
     reasonCode: last?.reasonCode ?? null,
@@ -857,11 +861,16 @@ export interface ItemDetail {
     benchOf: string | null;
     benchLabel: string | null;
     benchArm: string | null;
+    retryOf: string | null;
   };
   /** Bench and repair copies made from this item, with their final results. */
   copies: ({ id: string; label: string | null; arm: string | null } & FinalResult)[];
   /** For a copy: the item it was copied from, with its final result. */
   original: ({ id: string } & FinalResult) | null;
+  /** For a retry: the rejected item it retries, with its final result. */
+  retried: ({ id: string } & FinalResult) | null;
+  /** Retries queued for this item, with their final results. */
+  retries: ({ id: string } & FinalResult)[];
   attempts: AttemptView[];
   closeout: StepView | null;
   events: EventView[];
@@ -929,6 +938,7 @@ export function getItemDetail(ledger: Ledger, itemId: string, repo: string | nul
   const copies = ledger.db
     .prepare("SELECT id, bench_label AS label, bench_arm AS arm FROM items WHERE bench_of = ? ORDER BY rowid")
     .all(itemId) as { id: string; label: string | null; arm: string | null }[];
+  const retries = ledger.db.prepare("SELECT id FROM items WHERE retry_of = ? ORDER BY rowid").all(itemId) as { id: string }[];
   const closeout = getStep(ledger, { itemId, attempt: 0, step: "closeout" });
   const events = ledger.db.prepare(`SELECT ${EVENT_COLUMNS} FROM events WHERE item_id = ? ORDER BY id`).all(itemId) as RawEvent[];
   const results = attemptResultsByItem(ledger);
@@ -947,9 +957,12 @@ export function getItemDetail(ledger: Ledger, itemId: string, repo: string | nul
       benchOf: item.benchOf,
       benchLabel: item.benchLabel,
       benchArm: item.benchArm,
+      retryOf: item.retryOf,
     },
     copies: copies.map((c) => ({ ...c, ...finalResult(results.get(c.id)) })),
     original: item.benchOf === null ? null : { id: item.benchOf, ...finalResult(results.get(item.benchOf)) },
+    retried: item.retryOf === null ? null : { id: item.retryOf, ...finalResult(results.get(item.retryOf)) },
+    retries: retries.map((r) => ({ id: r.id, ...finalResult(results.get(r.id)) })),
     attempts: attempts.map((a) => attemptView(ledger, itemId, a, repo, own)),
     closeout: closeout ? toStepView(closeout) : null,
     events: events.map(toEventView),

@@ -30,6 +30,17 @@ export function renderReport(facts: ReportFacts, summary: string | null): string
       ...facts.rejectedReasons.map((r) => `- ${r.count} x ${r.code}: ${r.sentence}`),
     ]),
   );
+  if (facts.retries.length > 0) {
+    const kept = facts.retries.filter((r) => r.kept).length;
+    out.push(
+      section(`Retries of earlier failures: kept ${kept} of ${facts.retries.length}`, [
+        ...facts.retries.map(
+          (r) =>
+            `- ${r.itemId} (retry of ${r.retryOf}): was ${r.previousReason ?? "rejected"}, now ${r.kept ? "KEEP" : `REJECT${r.reason === null ? "" : ` (${r.reason})`}`}`,
+        ),
+      ]),
+    );
+  }
   out.push(
     section("Repairs", [
       `Kept after a repair round: ${facts.itemsRepaired}.`,

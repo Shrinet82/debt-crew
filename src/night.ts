@@ -29,6 +29,7 @@ import {
   insertItem,
   interruptRunning,
   listItemIds,
+  fillMissingBaseSha,
   listOutcomes,
   nextItem,
   openLedger,
@@ -345,6 +346,7 @@ export async function runNight(options: NightOptions): Promise<number> {
       detail: { rows: memoryRows.length, hash: crew.memoryIndex.snapshot },
     });
     const baseSha = await prepare(ledger, crew, runId);
+    fillMissingBaseSha(ledger, baseSha);
 
     const pausedNow = () => checkPausedRules(ledger, runId, now());
     const deps = createRealDeps(crew);

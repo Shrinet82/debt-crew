@@ -68,6 +68,10 @@ export const link = (href: string, text: unknown): SafeHtml => html`<a href="${h
 export const idLink = (href: string, id: string): SafeHtml => html`<a class="mono" href="${href}">${id}</a>`;
 
 export const itemHref = (id: string): string => `/items/${encodeURIComponent(id)}`;
+/** "retry of <item>" with a link to the original; nothing for an item that is not a retry. */
+export const retryNote = (retryOf: string | null): SafeHtml =>
+  retryOf === null ? html`` : html` <span class="small muted">retry of ${link(itemHref(retryOf), retryOf)}</span>`;
+
 export const runHref = (id: string): string => `/runs/${encodeURIComponent(id)}`;
 export const askHref = (question: string): string => `/ask?q=${encodeURIComponent(question)}`;
 

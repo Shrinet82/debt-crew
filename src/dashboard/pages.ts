@@ -28,6 +28,7 @@ import {
   icon,
   idLink,
   itemHref,
+  retryNote,
   link,
   pct,
   prLink,
@@ -414,7 +415,7 @@ function itemsPanel(detail: RunDetail, extras: RunExtras): SafeHtml {
     title: "Items",
     columns: [
       col("final", (i) => verdictBadge(i.verdict, i.attempts), (i) => verdictWord(i.verdict, i.attempts)),
-      col("item", (i) => idLink(itemHref(i.id), i.id), (i) => i.id),
+      col("item", (i) => html`${idLink(itemHref(i.id), i.id)}${retryNote(i.retryOf)}`, (i) => i.id),
       col("rule", (i) => html`<code>${i.ruleKey}</code>`, (i) => i.ruleKey),
       col("file", (i) => pathText(i.file), (i) => i.file),
       num("attempts", (i) => i.attempts, (i) => i.attempts),
@@ -529,17 +530,19 @@ export function itemPage(d: ItemDetail): PageParts {
 <dt>Issue keys</dt><dd>${i.issueKeys.length === 0 ? "–" : i.issueKeys.join(", ")}</dd>
 <dt>Status</dt><dd>${i.status}</dd><dt>Severity</dt><dd>${i.severity ?? "–"}</dd>
 <dt>Scouted in</dt><dd>${runCell(i.scoutedIn)}</dd>
+${d.retried === null ? "" : html`<dt>Retry of</dt><dd>${link(itemHref(d.retried.id), d.retried.id)}</dd><dt>Original's final</dt><dd>${finalCell(d.retried)}</dd>`}
 <dt>Worked on in</dt><dd>${worked.length === 0 ? "–" : html`<span class="chips">${worked.map((r) => html`<span class="chip">${link(runHref(r), r)}</span>`)}</span>`}</dd>
 ${o === null ? "" : html`<dt>Copy of</dt><dd>${link(itemHref(o.id), o.id)} <span class="muted">${i.benchLabel ?? ""} ${i.benchArm ?? ""}</span></dd><dt>Original's final</dt><dd>${finalCell(o)}</dd>`}
 </dl>`;
   const copies = d.copies.length === 0 ? "" : html`<h3>Bench and repair copies (${d.copies.length})</h3><div class="chips">${d.copies.map(copyChip)}</div>`;
+  const retries = d.retries.length === 0 ? "" : html`<h3>Retries (${d.retries.length})</h3><div class="chips">${d.retries.map((r) => copyChip({ ...r, label: null, arm: null }))}</div>`;
   const attempts = d.attempts.length === 0 ? html`<p class="empty">Not tried yet.</p>` : html`<ol class="attempts">${d.attempts.map(attemptBlock)}</ol>`;
   const closeout = d.closeout === null ? "" : html`<p class="small muted">Closeout: ${d.closeout.summary} · ${time(d.closeout.finishedUtc)}</p>`;
   const body = fit(
     "item",
     html`${pageHead(html`<h1 class="mono">${i.id}</h1>`, meta, askButton(`What happened on item ${i.id}?`))}
 <div class="duo grow">${panel(`Attempts (${d.attempts.length})`, html`${attempts}${closeout}`)}
-<div class="col"><section class="card">${scrollBox("Item facts", html`${facts}${copies}`)}</section>
+<div class="col"><section class="card">${scrollBox("Item facts", html`${facts}${copies}${retries}`)}</section>
 ${panel(`Events (${d.events.length})`, eventFeed(d.events), "", "card grow")}</div></div>`,
   );
   return { title: `Item ${i.id}`, active: "item", crumbs: itemCrumbs(d), body };
