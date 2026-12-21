@@ -27,6 +27,7 @@ export interface MachineDeps {
   minNode: string;
   workDir: string;
   tirionBin?: string;
+  configTirionBin?: string;
 }
 
 export interface CheckResult {
@@ -104,17 +105,33 @@ async function checkBinary(
   };
 }
 
-export async function checkTirion(exec: Exec, tirionBin: string | undefined): Promise<CheckResult> {
-  const bin = tirionBin ?? "tirion";
-  const r = await checkBinary(exec, {
+export async function checkTirion(
+  exec: Exec,
+  tirionBin: string | undefined,
+  configTirionBin?: string,
+): Promise<CheckResult> {
+  const candidates: { command: string; source: string }[] = [];
+  if (tirionBin) {
+    candidates.push({ command: tirionBin, source: "from --tirion-bin" });
+  } else {
+    if (configTirionBin) candidates.push({ command: configTirionBin, source: "from config" });
+    candidates.push({ command: "tirion", source: "from PATH" });
+  }
+  for (const c of candidates) {
+    const r = await safeExec(exec, c.command, ["--version"]);
+    if (r.code !== 0) continue;
+    const version = firstLine(r.stdout) || "found";
+    const note = c.source === "from PATH" ? "" : ` (${c.source}: ${c.command})`;
+    return { id: "tirion", label: "Tirion", status: "ok", detail: `${version}${note}`, required: true };
+  }
+  return {
     id: "tirion",
     label: "Tirion",
-    command: bin,
-    args: ["--version"],
-    required: true,
+    status: "fail",
+    detail: "not found",
     hint: "install Tirion and put it on PATH, or pass its path with --tirion-bin",
-  });
-  return r;
+    required: true,
+  };
 }
 
 export async function checkSystemd(exec: Exec): Promise<CheckResult> {
@@ -205,7 +222,7 @@ export async function runMachineChecks(deps: MachineDeps): Promise<CheckResult[]
       required: false,
       hint: "optional; install the GitHub CLI from https://cli.github.com",
     }),
-    await checkTirion(exec, deps.tirionBin),
+    await checkTirion(exec, deps.tirionBin, deps.configTirionBin),
     await checkBinary(exec, {
       id: "bwrap",
       label: "bwrap",
