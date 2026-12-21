@@ -95,6 +95,17 @@ export const configSchema = z.object({
   repair: z
     .object({ maxRounds: z.number().int().min(0).max(MAX_REPAIR_ROUNDS).default(1) })
     .default({ maxRounds: 1 }),
+  notify: z
+    .object({
+      githubIssue: z
+        .object({
+          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "must be owner/name"),
+          mention: z.string().regex(/^[A-Za-z0-9-]{1,39}$/, "must be a GitHub login"),
+          label: str.default("night-report"),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export type FileConfig = z.infer<typeof configSchema>;

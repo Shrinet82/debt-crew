@@ -1,7 +1,7 @@
 import { attr, html, idLink, searchText, type PageParts, type SafeHtml } from "./html.js";
 import { col, fit, listPanel, num, pageHead } from "./parts.js";
 import { rangeQuery, type DateRange } from "./range.js";
-import { NO_NIGHTS, REPORT_FORMATS, nightMarkdown, type NightReport, type ReportsData } from "./reports.js";
+import { NO_NIGHTS, REPORT_FORMATS, nightMarkdown, type DispatchStatus, type NightReport, type ReportsData } from "./reports.js";
 import { usd } from "./viz.js";
 
 const FORMAT_LABELS: Readonly<Record<(typeof REPORT_FORMATS)[number], string>> = { md: "Markdown (.md)", csv: "CSV (.csv)", json: "JSON (.json)" };
@@ -14,6 +14,16 @@ export function downloadHref(range: DateRange, format: string): string {
   return `/reports/download?${r === "" ? "" : `${r}&`}format=${format}`;
 }
 
+/** Whether a night's report went out as a GitHub issue, with a link to it, or the error. */
+export function dispatchCell(d: DispatchStatus | null, runId: string): SafeHtml {
+  if (d === null) return html`<span class="muted">not sent</span>`;
+  if (d.ok) {
+    const href = d.repo === null ? null : `https://github.com/${d.repo}/issues?q=${encodeURIComponent(runId)}`;
+    return href === null ? html`emailed via GitHub issue` : html`<a href="${href}">emailed via GitHub issue</a>`;
+  }
+  return html`<span class="muted">not sent: ${d.error ?? "unknown error"}</span>`;
+}
+
 const newChip = html`<span class="chip new">new</span>`;
 
 const columns = (unseen: ReadonlySet<string>) => [
@@ -24,6 +34,7 @@ const columns = (unseen: ReadonlySet<string>) => [
   num("rejected", (n: NightReport) => n.facts.itemsRejected, (n) => n.facts.itemsRejected),
   num("repairs", (n: NightReport) => n.facts.itemsRepaired, (n) => n.facts.itemsRepaired),
   num("est. cost", (n: NightReport) => usd(n.costUsd), (n) => n.costUsd),
+  col("email", (n: NightReport) => dispatchCell(n.dispatch, n.runId), (n) => (n.dispatch === null ? "" : n.dispatch.ok ? "sent" : "failed")),
 ];
 
 const emptyCard = html`<section class="card"><p class="empty">${NO_NIGHTS}.</p></section>`;
@@ -55,6 +66,7 @@ ${list}`);
 export function reportPage(n: NightReport): PageParts {
   const links = REPORT_FORMATS.map((f): SafeHtml => html`<a class="btn" href="/reports/download?run=${encodeURIComponent(n.runId)}&amp;format=${f}"${attr("download", "")}>${FORMAT_LABELS[f]}</a>`);
   const body = html`${pageHead(html`<h1 class="mono">${n.runId}</h1>`, `Night of ${n.night}`, html`<div class="downloads">${links}</div>`)}
+<section class="card"><p>${dispatchCell(n.dispatch, n.runId)}</p></section>
 <section class="card"><pre class="report">${nightMarkdown(n)}</pre></section>`;
   return {
     title: n.runId,
