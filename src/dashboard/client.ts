@@ -107,6 +107,31 @@ export const SHELL_SCRIPT = `
       for (const el of document.querySelectorAll("[data-live]")) el.classList.remove("on");
     }
   }
+  const apply = document.querySelector("[data-range-apply]");
+  if (apply) {
+    apply.addEventListener("click", () => {
+      const url = new URL(location.href);
+      for (const [name, sel] of [["from", "[data-range-from]"], ["to", "[data-range-to]"]]) {
+        const v = document.querySelector(sel).value;
+        if (v) url.searchParams.set(name, v);
+        else url.searchParams.delete(name);
+      }
+      location.assign(url);
+    });
+  }
+  const markAll = document.querySelector("[data-seen-all]");
+  if (markAll) {
+    markAll.addEventListener("click", async () => {
+      markAll.disabled = true;
+      try {
+        const res = await fetch("/api/seen", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ all: true }) });
+        if (res.ok) location.reload();
+        else markAll.disabled = false;
+      } catch {
+        markAll.disabled = false;
+      }
+    });
+  }
   setInterval(tick, 5000);
 })();
 `;

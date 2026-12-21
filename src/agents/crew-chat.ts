@@ -28,6 +28,7 @@ import {
 } from "../dashboard/data.js";
 import { appendChatUsage, readChatUsage, type ChatUsageRecord } from "../dashboard/chat-usage.js";
 import { pct } from "../dashboard/html.js";
+import { buildUnseen } from "../dashboard/seen.js";
 import { buildUsage } from "../dashboard/usage.js";
 import { getItem, type Ledger } from "../ledger/db.js";
 import { costUsd, type Prices } from "./dispatcher.js";
@@ -484,8 +485,15 @@ export const GET_USAGE_TOOL: ToolSpec = {
   run: (d, i) => buildUsage(d.ledger, d.repo, scopeOf(i), d.dataDir ? readChatUsage(d.dataDir) : null),
 };
 
+/** Read-only: the same data as the dashboard's `/api/seen`. */
+export const GET_UNSEEN_TOOL: ToolSpec = {
+  name: "get_unseen_runs",
+  description: "Runs the user has not opened yet (finished live night runs), oldest first, with the IST night each started in; use for 'what happened since I last looked'.",
+  run: (d) => buildUnseen(d.ledger, d.dataDir),
+};
+
 /** Every tool the chat agent can call. */
-const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL];
+const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL];
 
 /** The tool calls, ids seen and stop reason of one question. */
 class ChatSession {

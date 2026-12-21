@@ -23,6 +23,7 @@ import {
 import type { BenchVerdict, Interval } from "../memory/bench-stats.js";
 import { KEEP, REASONS } from "../reasons.js";
 import { DOWN_AFTER_MS } from "../report/facts.js";
+import { inRange, isAll, type DateRange } from "./range.js";
 
 /** Live runs only (kind night), or live and bench runs (kind test). */
 export type Scope = "live" | "all";
@@ -182,9 +183,11 @@ function overallResults(src: ResultSources, kinds: readonly string[]): ItemResul
  * Item results attributed by work, not by the scout run. By kinds: each item once, by its final attempt.
  * By run: the items that run worked on, by their last attempt in it. Attempt 0 (closeout) never counts.
  */
-export function listItemResults(ledger: Ledger, filter: ItemFilter): ItemResult[] {
+export function listItemResults(ledger: Ledger, filter: ItemFilter, range?: DateRange): ItemResult[] {
   const src = loadSources(ledger);
-  return "kinds" in filter ? overallResults(src, filter.kinds) : runResults(src, filter.runId);
+  if (!("kinds" in filter)) return runResults(src, filter.runId);
+  const ids = runIdsInRange(ledger, range);
+  return overallResults(src, filter.kinds).filter((r) => ids === null || ids.has(r.runId));
 }
 
 export const isTried = (r: ItemResult): boolean => r.attempts > 0;
@@ -276,6 +279,12 @@ function readRuns(ledger: Ledger, runId?: string): RawRun[] {
   return ledger.db.prepare(sql).all(...(runId === undefined ? [] : [runId])) as RawRun[];
 }
 
+/** The ids of the runs that started in the range, or null for no limit. */
+export function runIdsInRange(ledger: Ledger, range: DateRange | undefined): Set<string> | null {
+  if (range === undefined || isAll(range)) return null;
+  return new Set(readRuns(ledger).filter((r) => inRange(r.startedUtc, range)).map((r) => r.runId));
+}
+
 export const runExists = (ledger: Ledger, runId: string): boolean => readRuns(ledger, runId).length > 0;
 
 export interface RunRow {
@@ -327,11 +336,13 @@ function groupBy<T>(rows: readonly T[], keyOf: (row: T) => string): Map<string, 
   return out;
 }
 
-/** Every run, newest first. */
-export function listRuns(ledger: Ledger): RunRow[] {
+/** Every run (those that started in `range` when given), newest first. */
+export function listRuns(ledger: Ledger, range?: DateRange): RunRow[] {
   const activity = listRunActivity(ledger);
   const byRun = groupBy(runResults(loadSources(ledger)), (r) => r.runId);
-  return readRuns(ledger).map((run) => toRunRow(run, activity.get(run.runId), byRun.get(run.runId) ?? []));
+  return readRuns(ledger)
+    .filter((r) => inRange(r.startedUtc, range))
+    .map((run) => toRunRow(run, activity.get(run.runId), byRun.get(run.runId) ?? []));
 }
 
 export interface RunDetail {
@@ -549,9 +560,10 @@ export function itemMetrics(ledger: Ledger, rows: readonly MetricsRow[]): Map<st
 }
 
 /** Items per run (each run's view, as on its page) of the runs of `kinds`. */
-export function listRunItemResults(ledger: Ledger, kinds: readonly string[]): ItemResult[] {
+export function listRunItemResults(ledger: Ledger, kinds: readonly string[], range?: DateRange): ItemResult[] {
   const src = loadSources(ledger);
-  return runResults(src).filter((r) => kinds.includes(r.kind));
+  const ids = runIdsInRange(ledger, range);
+  return runResults(src).filter((r) => kinds.includes(r.kind) && (ids === null || ids.has(r.runId)));
 }
 
 export const scopeKinds = (scope: Scope): readonly string[] => SCOPE_KINDS[scope];
@@ -573,10 +585,11 @@ export interface Overview {
   nights: NightBar[];
 }
 
-export function buildOverview(ledger: Ledger, repo: string | null, scope: Scope = "live"): Overview {
+export function buildOverview(ledger: Ledger, repo: string | null, scope: Scope = "live", range?: DateRange): Overview {
   const src = loadSources(ledger);
-  const results = overallResults(src, SCOPE_KINDS[scope]);
-  const runs = readRuns(ledger);
+  const ids = runIdsInRange(ledger, range);
+  const results = overallResults(src, SCOPE_KINDS[scope]).filter((r) => ids === null || ids.has(r.runId));
+  const runs = readRuns(ledger).filter((r) => ids === null || ids.has(r.runId));
   const count = (group: RunRow["group"]): number => runs.filter((r) => groupOfKind(r.kind) === group).length;
   const byRun = groupBy(runResults(src), (r) => r.runId);
   const nights = runs
@@ -1081,8 +1094,8 @@ export function navTargets(ledger: Ledger): NavTargets {
 
 export const directoryOf = (file: string): string => posix.dirname(file.replaceAll("\\", "/"));
 
-export function buildTouchPoints(ledger: Ledger, scope: Scope = "live"): TouchPoints {
-  const results = listItemResults(ledger, { kinds: SCOPE_KINDS[scope] });
+export function buildTouchPoints(ledger: Ledger, scope: Scope = "live", range?: DateRange): TouchPoints {
+  const results = listItemResults(ledger, { kinds: SCOPE_KINDS[scope] }, range);
   return {
     scope,
     files: groupTouch(results, (r) => r.file),

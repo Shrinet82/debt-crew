@@ -17,6 +17,8 @@ import type {
   TouchRow,
 } from "./data.js";
 import { EMPTY_USAGE, isTried, metricsKey, rate } from "./data.js";
+import { dayLabel } from "./range.js";
+import type { Unseen } from "./seen.js";
 import {
   attr,
   badge,
@@ -153,6 +155,16 @@ export interface HomeExtras {
   metrics?: ReadonlyMap<string, ItemMetrics>;
   /** The search the page opened with (`?q=`). */
   query?: string;
+  /** Finished live runs not opened yet; a banner when there are any. */
+  unseen?: Unseen;
+}
+
+/** The banner of runs not opened yet, with a button that marks them all seen; nothing when there are none. */
+export function unseenBanner(u: Unseen | undefined): SafeHtml | "" {
+  if (u === undefined || u.count === 0) return "";
+  const links = u.runs.map((r) => link(runHref(r.runId), `night ${dayLabel(r.night)}`));
+  const list = links.flatMap((l, i) => (i === 0 ? [l] : [", ", l]));
+  return html`<section class="banner" role="status"><p>${u.count} ${u.count === 1 ? "run" : "runs"} since your last visit: ${list}. ${link("/runs", "Review")}</p><button type="button" class="btn" data-seen-all>Mark all as seen</button></section>`;
 }
 
 /** A PR number as the search text matches it. */
@@ -315,6 +327,7 @@ export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras:
   const body = flow(
     "overview",
     html`${pageHead(html`<h1>Overview</h1>`, html`${summary}${scopeLine(o)}`, segmented("/", o.scope))}
+${unseenBanner(extras.unseen)}
 ${lead}
 <div class="row3 min220">${panel("Why fixes were rejected", reasons)}${panel("Most touched files", files, KEPT_REJECTED)}${experiments(extras.bench)}</div>
 ${kept}`,
@@ -322,8 +335,10 @@ ${kept}`,
   return { title: "Overview", active: "overview", body };
 }
 
-const RUN_COLUMNS: Column<RunRow>[] = [
-  col("run", (r) => idLink(runHref(r.runId), r.runId), (r) => r.runId),
+const newChip = html`<span class="chip new">new</span>`;
+
+const runColumns = (unseen: ReadonlySet<string>): Column<RunRow>[] => [
+  col("run", (r) => html`${idLink(runHref(r.runId), r.runId)}${unseen.has(r.runId) ? newChip : ""}`, (r) => r.runId),
   col("kind", kindChip, (r) => r.kind),
   col("started (UTC)", (r) => time(r.startedUtc), (r) => r.startedUtc),
   num("duration", (r) => (r.endedUtc === null ? html`<span class="muted">open</span>` : duration(runLength(r))), (r) => (r.endedUtc === null ? null : runLength(r))),
@@ -340,12 +355,12 @@ const RUN_GROUPS: readonly [RunRow["group"], string][] = [
   ["other", "Other runs"],
 ];
 
-export function runsPage(runs: readonly RunRow[], query = ""): PageParts {
+export function runsPage(runs: readonly RunRow[], query = "", unseen: ReadonlySet<string> = new Set()): PageParts {
   const sections = RUN_GROUPS.map(([group, label]) => ({ label, rows: runs.filter((r) => r.group === group) }));
   const list = listPanel({
     id: "runs",
     title: "All runs",
-    columns: RUN_COLUMNS,
+    columns: runColumns(unseen),
     sections,
     text: (r) => searchText(r.runId, r.kind, r.group),
     query,

@@ -236,6 +236,18 @@ ${FIT_MEDIA}{
 .ask{flex:1 1 0;min-height:0;width:100%}.ask-scroll{flex:1 1 auto;min-height:0;overflow:auto}
 }`;
 
+const RANGE = `
+.range{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:auto;font-size:12px}
+.range-custom{display:inline-flex;align-items:center;gap:4px}
+.range input[type=date]{height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
+.range .btn{height:26px;padding:0 8px;font-size:12px}
+.range-chip a{color:var(--fg);font-family:inherit;margin-left:2px}
+.new-dot{margin-left:auto;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--primary);color:var(--on-primary);font-size:11px;line-height:16px;text-align:center}
+.chip.new{background:var(--primary-tint);border-color:var(--primary-line);color:var(--primary);margin-left:6px}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;border:1px solid var(--primary-line);border-radius:8px;background:var(--primary-tint)}
+.banner p{margin:0}
+`;
+
 const NARROW = `
 @media (max-width:899px){
 .shell{grid-template-columns:56px minmax(0,1fr)}
@@ -260,4 +272,4 @@ ${stagger()}
 }`;
 
 /** The one stylesheet of every page: light only, motion only when the reader allows it. */
-export const STYLE = [TOKENS, BASE, SHELL, PARTS, DATA, ASK, LISTS, FIT, NARROW, MOTION].join("\n");
+export const STYLE = [TOKENS, BASE, SHELL, PARTS, DATA, ASK, LISTS, RANGE, FIT, NARROW, MOTION].join("\n");

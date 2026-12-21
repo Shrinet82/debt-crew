@@ -21,6 +21,8 @@ import {
   type Scope,
   type UsageTotals,
 } from "./data.js";
+import { runIdsInRange } from "./data.js";
+import type { DateRange } from "./range.js";
 
 export type AgentName = "fixer" | "dispatcher" | "reporter" | "lessons" | "chat";
 
@@ -284,19 +286,20 @@ function spenderRows(ledger: Ledger, results: readonly ItemResult[], repo: strin
  * Token use and estimated cost per agent, run, attempt and item, from the ledger; live runs only unless scope is "all".
  * `chat` is the chat usage log's totals (all time, whatever the scope), shown in the Chat row and kept out of the summary.
  */
-export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "live", chat: ChatTotals | null = null): Usage {
+export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "live", chat: ChatTotals | null = null, range?: DateRange): Usage {
   const kinds = scopeKinds(scope);
-  const events = readEvents(ledger, kinds).flatMap((e) => {
+  const ids = runIdsInRange(ledger, range);
+  const events = readEvents(ledger, kinds).filter((e) => ids === null || ids.has(e.runId)).flatMap((e) => {
     const call = agentCall(e.type, readDetail(e.detail));
     return call === null ? [] : [{ ...e, call }];
   });
   const calls = events.map((e) => e.call);
   const agents = agentRows(calls, chat);
   const total = calls.reduce<UsageTotals>((s, c) => addUsage(s, c.usage), EMPTY_USAGE);
-  const perRun = listRunItemResults(ledger, kinds);
+  const perRun = listRunItemResults(ledger, kinds, range);
   const attempts = attemptRows(ledger, events);
   const perAttempt = attempts.map((a) => a.tokens);
-  const keptFixes = tally(listItemResults(ledger, { kinds })).kept;
+  const keptFixes = tally(listItemResults(ledger, { kinds }, range)).kept;
   return {
     scope,
     summary: {
@@ -313,7 +316,7 @@ export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "
     },
     chat,
     agents,
-    runs: runRows(ledger, kinds, events, perRun),
+    runs: runRows(ledger, kinds, events, perRun).filter((r) => ids === null || ids.has(r.runId)),
     attempts,
     spenders: spenderRows(ledger, perRun, repo),
   };

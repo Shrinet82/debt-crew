@@ -19,7 +19,13 @@
  *   dispatcher, reporter, lessons distiller, and the chat from its usage log, all time), per run with the fixer budget, per
  *   attempt and per item, with total tokens, cost per kept fix, tokens per attempt and the cache share.
  *
- * Pages take `?q=` to open a list filtered by that search.
+ * Pages take `?q=` to open a list filtered by that search. Overview, Runs, Touch points and Usage (pages and
+ * their JSON routes) take `?from=YYYY-MM-DD&to=YYYY-MM-DD`, IST dates, inclusive: a run belongs to the IST date
+ * it started on. An invalid range answers 400 on the API; a page falls back to All with a note.
+ *
+ * - `GET /api/seen`: finished live runs the user has not opened yet (`Unseen`). `POST /api/seen` with
+ *   `{ runIds: [...] }` or `{ all: true }` marks runs seen in `<dataDir>/dashboard-state.json` (same Host, Origin,
+ *   content-type and size checks as `/api/ask`; 503 without a data directory) and answers the `Unseen` left.
  *
  * - `POST /api/ask`: the only non-GET route; chat is on unless the dashboard runs with `--no-chat`. Body `{ question, history? }` as JSON
  *   (question at most 500 characters, up to 6 earlier `{ role: "user" | "assistant", text }` turns) answers
@@ -52,11 +58,14 @@ import {
   listItemResults,
   listRuns,
   navTargets,
+  runExists,
   scopeKinds,
   type RunDetail,
   type Scope,
 } from "./data.js";
-import { layout, type PageParts, type ShellInfo } from "./html.js";
+import { layout, type PageParts, type ShellInfo, html } from "./html.js";
+import { emptyRangeText, isAll, istDate, parseRange, presets, rangeInfo, rangeQuery, type DateRange } from "./range.js";
+import { buildUnseen, recordVisit } from "./seen.js";
 import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage, type NightView } from "./pages.js";
 import { usagePage } from "./usage-page.js";
 import { buildUsage } from "./usage.js";
@@ -71,7 +80,12 @@ export interface DashboardContext {
   chatUnavailable?: string | null;
   /** The data directory; the chat usage log in it feeds the Usage page and `get_usage`. */
   dataDir?: string | null;
+  /** The clock; defaults to the system time. */
+  now?: () => Date;
 }
+
+const clockOf = (c: DashboardContext): Date => c.now?.() ?? new Date();
+const rangeOf = (q: URLSearchParams): DateRange => parseRange(q).range;
 
 const chatTotals = (c: DashboardContext): ChatTotals | null => (c.dataDir ? readChatUsage(c.dataDir) : null);
 
@@ -85,38 +99,44 @@ export interface ApiRoute {
   path: string;
   doc: string;
   get: Get<unknown>;
+  /** Takes `?from=&to=`. */
+  ranged?: boolean;
 }
 
 interface PageRoute {
   path: string;
   render: Get<PageParts>;
+  /** Shows the date range control and takes `?from=&to=`. */
+  ranged?: boolean;
 }
 
 const scopeOf = (q: URLSearchParams): Scope => (q.get("bench") === "1" ? "all" : "live");
 
 export const API_ROUTES: readonly ApiRoute[] = [
-  { path: "/api/overview", doc: "Totals, rates, kept fixes and rejection reasons; ?bench=1 includes bench runs.", get: (c, q) => buildOverview(c.ledger, c.repo, scopeOf(q)) },
+  { path: "/api/overview", doc: "Totals, rates, kept fixes and rejection reasons; ?bench=1 includes bench runs; ?from=&to= limits to IST dates.", get: (c, q) => buildOverview(c.ledger, c.repo, scopeOf(q), rangeOf(q)), ranged: true },
   { path: "/api/now", doc: "Liveness, the run still going, its current work and the last 50 events.", get: (c) => buildNow(c.ledger) },
-  { path: "/api/runs", doc: "Every run, newest first, with item counts.", get: (c) => listRuns(c.ledger) },
+  { path: "/api/runs", doc: "Every run, newest first, with item counts; ?from=&to= limits to IST dates.", get: (c, q) => listRuns(c.ledger, rangeOf(q)), ranged: true },
+  { path: "/api/seen", doc: "Finished live runs not opened yet; POST { runIds } or { all: true } marks runs seen.", get: (c) => buildUnseen(c.ledger, c.dataDir) },
   { path: "/api/runs/:id", doc: "One run and its items.", get: (c, _q, id) => getRunDetail(c.ledger, id, c.repo) },
   { path: "/api/items/:id", doc: "One item with its attempts, steps, diffs, lessons and events.", get: (c, _q, id) => getItemDetail(c.ledger, id, c.repo) },
   { path: "/api/bench", doc: "Every benchmark label with its summary.", get: (c) => listBenchmarks(c.ledger) },
-  { path: "/api/touch", doc: "Touch points per file, directory and rule; ?bench=1 includes bench runs.", get: (c, q) => buildTouchPoints(c.ledger, scopeOf(q)) },
+  { path: "/api/touch", doc: "Touch points per file, directory and rule; ?bench=1 includes bench runs.", get: (c, q) => buildTouchPoints(c.ledger, scopeOf(q), rangeOf(q)), ranged: true },
   {
     path: "/api/usage",
     doc: "Token use and estimated cost per agent, run, attempt and item; ?bench=1 includes bench runs.",
-    get: (c, q) => buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c)),
+    get: (c, q) => buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c), rangeOf(q)),
+    ranged: true,
   },
 ];
 
 /** How many recent events the Live page lists. */
 const LIVE_EVENTS = 20;
 
-const newestNightId = (ctx: DashboardContext): string | null => listRuns(ctx.ledger).find((r) => r.group === "live")?.runId ?? null;
+const newestNightId = (ctx: DashboardContext, range?: DateRange): string | null => listRuns(ctx.ledger, range).find((r) => r.group === "live")?.runId ?? null;
 
-/** The newest live night with its items' times, or null before the first night. */
-function latestNight(ctx: DashboardContext): NightView | null {
-  const id = newestNightId(ctx);
+/** The newest live night (in `range`) with its items' times, or null before the first night. */
+function latestNight(ctx: DashboardContext, range?: DateRange): NightView | null {
+  const id = newestNightId(ctx, range);
   const detail = id === null ? null : getRunDetail(ctx.ledger, id, ctx.repo);
   return detail === null ? null : { detail, timings: itemTimings(ctx.ledger, detail.items) };
 }
@@ -133,9 +153,11 @@ const livePage = (ctx: DashboardContext, d: RunDetail, query: string): PageParts
 
 function overviewPage(c: DashboardContext, q: URLSearchParams): PageParts {
   const scope = scopeOf(q);
-  const kept = listItemResults(c.ledger, { kinds: scopeKinds(scope) }).filter(isKept);
-  return homePage(buildOverview(c.ledger, c.repo, scope), buildNow(c.ledger), buildTouchPoints(c.ledger, scope), {
-    night: latestNight(c),
+  const range = rangeOf(q);
+  const kept = listItemResults(c.ledger, { kinds: scopeKinds(scope) }, range).filter(isKept);
+  return homePage(buildOverview(c.ledger, c.repo, scope, range), buildNow(c.ledger), buildTouchPoints(c.ledger, scope, range), {
+    night: latestNight(c, range),
+    unseen: buildUnseen(c.ledger, c.dataDir),
     bench: listBenchmarks(c.ledger),
     metrics: itemMetrics(c.ledger, kept),
     query: queryOf(q),
@@ -143,13 +165,13 @@ function overviewPage(c: DashboardContext, q: URLSearchParams): PageParts {
 }
 
 const PAGE_ROUTES: readonly PageRoute[] = [
-  { path: "/", render: overviewPage },
-  { path: "/runs", render: (c, q) => runsPage(listRuns(c.ledger), queryOf(q)) },
+  { path: "/", render: overviewPage, ranged: true },
+  { path: "/runs", render: (c, q) => runsPage(listRuns(c.ledger, rangeOf(q)), queryOf(q), new Set(buildUnseen(c.ledger, c.dataDir).runs.map((r) => r.runId))), ranged: true },
   { path: "/runs/:id", render: (c, q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d, queryOf(q))) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
-  { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q)), queryOf(q)) },
-  { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c)), queryOf(q)) },
+  { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q), rangeOf(q)), queryOf(q)), ranged: true },
+  { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c), rangeOf(q)), queryOf(q)), ranged: true },
   { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "", c.chatUnavailable ?? CHAT_OFF) },
 ];
 
@@ -225,11 +247,24 @@ function send(req: IncomingMessage, res: ServerResponse, status: number, type: s
 const sendJson = (req: IncomingMessage, res: ServerResponse, status: number, data: unknown, extra?: Record<string, string>): void =>
   send(req, res, status, "application/json; charset=utf-8", JSON_CSP, JSON.stringify(data), extra);
 
-function sendPage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, status: number, page: PageParts): void {
+function rangeView(ctx: DashboardContext, path: string, query: URLSearchParams): Pick<ShellInfo, "range" | "rangeQuery"> {
+  const parsed = parseRange(query);
+  const latest = listRuns(ctx.ledger).find((r) => r.group === "live")?.startedUtc ?? null;
+  const list = presets(istDate(clockOf(ctx).toISOString()), latest);
+  return { range: rangeInfo(path, query, parsed, list), rangeQuery: rangeQuery(parsed.range) };
+}
+
+function sendPage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, status: number, page: PageParts, path = "/", query = new URLSearchParams()): void {
   const nonce = randomBytes(16).toString("base64");
   const nav = navTargets(ctx.ledger);
   const now = buildNow(ctx.ledger);
-  const shell: ShellInfo = { repo: ctx.repo, lastEventUtc: now.lastEventUtc, liveRunId: now.run?.runId ?? newestNightId(ctx) ?? nav.latestRunId };
+  const shell: ShellInfo = {
+    repo: ctx.repo,
+    lastEventUtc: now.lastEventUtc,
+    liveRunId: now.run?.runId ?? newestNightId(ctx) ?? nav.latestRunId,
+    unseen: buildUnseen(ctx.ledger, ctx.dataDir).count,
+    ...(status === 200 ? rangeView(ctx, path, query) : {}),
+  };
   const text = layout(page, nav, now.alive, nonce, shell);
   send(req, res, status, "text/html; charset=utf-8", pageCsp(nonce), text);
 }
@@ -253,16 +288,42 @@ function handleApi(req: IncomingMessage, res: ServerResponse, ctx: DashboardCont
     return;
   }
   const found = findRoute(API_ROUTES, path);
+  const invalid = found?.route.ranged === true ? parseRange(query).error : null;
+  if (invalid !== null) {
+    sendJson(req, res, 400, { error: invalid });
+    return;
+  }
   const data = found === null ? null : found.route.get(ctx, query, found.id);
   if (data === null) sendJson(req, res, 404, { error: `not found: ${path}` });
   else sendJson(req, res, 200, data);
 }
 
-function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, path: string, query: URLSearchParams): void {
+/** The page's body replaced by the empty-range text when no run of the page's kind started in the range. */
+function withEmptyRange(ctx: DashboardContext, route: PageRoute, query: URLSearchParams, page: PageParts): PageParts {
+  const range = rangeOf(query);
+  if (isAll(range)) return page;
+  const all = scopeOf(query) === "all";
+  const runs = listRuns(ctx.ledger, range).filter((r) => route.path === "/runs" || r.group === "live" || (all && r.group === "bench"));
+  if (runs.length > 0) return page;
+  return { ...page, body: html`<section class="card"><p class="empty">${emptyRangeText(range)}</p></section>` };
+}
+
+function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, path: string, query: URLSearchParams, log: (line: string) => void): void {
   const found = findRoute(PAGE_ROUTES, path);
-  const page = found === null ? null : found.route.render(ctx, query, found.id);
-  if (page === null) sendPage(req, res, ctx, 404, notFoundPage(`Nothing at ${path}.`));
-  else sendPage(req, res, ctx, 200, page);
+  const rendered = found === null ? null : found.route.render(ctx, query, found.id);
+  if (found === null || rendered === null) {
+    sendPage(req, res, ctx, 404, notFoundPage(`Nothing at ${path}.`));
+    return;
+  }
+  if (ctx.dataDir && req.method === "GET") {
+    try {
+      recordVisit(ctx.dataDir, found.route.path === "/runs/:id" ? [found.id] : [], clockOf(ctx).toISOString());
+    } catch (e) {
+      log(`dashboard: could not write the state file: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const page = found.route.ranged === true ? withEmptyRange(ctx, found.route, query, { ...rendered, ranged: true }) : rendered;
+  sendPage(req, res, ctx, 200, page, path, query);
 }
 
 type Refusal = readonly [status: number, error: string];
@@ -324,6 +385,58 @@ async function handleAsk(ctx: DashboardContext, req: IncomingMessage, res: Serve
   }
 }
 
+export const SEEN_PATH = "/api/seen";
+
+function seenRefusal(ctx: DashboardContext, req: IncomingMessage): Refusal | null {
+  if (!isLoopbackHostHeader(req.headers.host)) return [403, "host not allowed"];
+  if (!isOwnOrigin(req.headers.origin, req.headers.host)) return [403, "origin not allowed"];
+  if (!ctx.dataDir) return [503, "seen state unavailable: no data directory"];
+  if (!isJsonContentType(req.headers["content-type"])) return [415, "content type must be application/json"];
+  return null;
+}
+
+const MAX_SEEN_IDS = 500;
+
+/** The run ids a POST body marks seen, or why the body is not valid. */
+function seenTargets(ctx: DashboardContext, body: unknown): string[] | string {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return "the body must be a JSON object";
+  const b = body as Record<string, unknown>;
+  if (b.all !== undefined) return b.all === true ? buildUnseen(ctx.ledger, ctx.dataDir).runs.map((r) => r.runId) : "all must be true";
+  const ids = b.runIds;
+  if (!Array.isArray(ids) || ids.length > MAX_SEEN_IDS || !ids.every((i): i is string => typeof i === "string")) {
+    return `the body needs runIds (an array of at most ${MAX_SEEN_IDS} run ids) or all: true`;
+  }
+  return ids.filter((id) => runExists(ctx.ledger, id));
+}
+
+async function handleSeenPost(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void): Promise<void> {
+  try {
+    const refused = seenRefusal(ctx, req);
+    if (refused !== null || !ctx.dataDir) {
+      req.resume();
+      const [status, error] = refused ?? [503, "seen state unavailable: no data directory"];
+      sendJson(req, res, status, { error });
+      return;
+    }
+    const text = await readBody(req, MAX_ASK_BODY);
+    if (text === null) {
+      sendJson(req, res, 413, { error: `body is larger than ${MAX_ASK_BODY} bytes` });
+      return;
+    }
+    const body = parseJson(text);
+    const targets = body === undefined ? "body is not valid JSON" : seenTargets(ctx, body);
+    if (typeof targets === "string") {
+      sendJson(req, res, 400, { error: targets });
+      return;
+    }
+    recordVisit(ctx.dataDir, targets, clockOf(ctx).toISOString());
+    sendJson(req, res, 200, buildUnseen(ctx.ledger, ctx.dataDir));
+  } catch (e) {
+    log(`dashboard: ${req.method} ${SEEN_PATH} failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (!res.headersSent) sendJson(req, res, 500, { error: "internal error" });
+  }
+}
+
 /** Handles one request; exported for tests. */
 export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void = () => {}): void {
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -332,8 +445,12 @@ export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: 
     void handleAsk(ctx, req, res, log);
     return;
   }
+  if (path === SEEN_PATH && req.method === "POST") {
+    void handleSeenPost(ctx, req, res, log);
+    return;
+  }
   if (req.method !== "GET" && req.method !== "HEAD") {
-    sendJson(req, res, 405, { error: "method not allowed" }, { allow: "GET, HEAD" });
+    sendJson(req, res, 405, { error: "method not allowed" }, { allow: path === SEEN_PATH ? "GET, HEAD, POST" : "GET, HEAD" });
     return;
   }
   if (!isLoopbackHostHeader(req.headers.host)) {
@@ -342,7 +459,7 @@ export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: 
   }
   try {
     if (path === "/api" || path.startsWith("/api/")) handleApi(req, res, ctx, path, url.searchParams);
-    else handlePage(req, res, ctx, path, url.searchParams);
+    else handlePage(req, res, ctx, path, url.searchParams, log);
   } catch (e) {
     log(`dashboard: ${req.method} ${path} failed: ${e instanceof Error ? e.message : String(e)}`);
     if (!res.headersSent) sendJson(req, res, 500, { error: "internal error" });
