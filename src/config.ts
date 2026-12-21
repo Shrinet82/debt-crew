@@ -93,7 +93,11 @@ export const configSchema = z.object({
     .object({ useDocker: z.boolean().default(false) })
     .default({ useDocker: false }),
   repair: z
-    .object({ maxRounds: z.number().int().min(0).max(MAX_REPAIR_ROUNDS).default(1) })
+    .object({
+      maxRounds: z.number().int().min(0).max(MAX_REPAIR_ROUNDS).default(1),
+      /** Absent means true:  repair runs only while a repair adaptation is adopted; `maxRounds` stays the ceiling. */
+      requireAdoption: z.boolean().optional(),
+    })
     .default({ maxRounds: 1 }),
   notify: z
     .object({

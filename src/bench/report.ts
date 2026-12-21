@@ -2,6 +2,7 @@ import {
   copyId,
   benchRunId,
   readBenchConfig,
+  readBenchHint,
   readBenchKind,
   readBenchRepair,
   REPAIR_KIND,
@@ -28,6 +29,8 @@ export interface CheckpointReport {
   snapshot: MemorySnapshot;
   set: string;
   lessons: string | null;
+  /** The hint variant of the with arm in a hint compare run (the without arm uses the baseline), else null. */
+  hint?: string | null;
   /** Lesson ids shown in the with arm, per item. */
   lessonsShown: Record<string, string[]>;
   /** Repair rounds of the run, or null when the run did not store them. */
@@ -135,6 +138,7 @@ export function buildCheckpoint(ledger: Ledger, label: string): CheckpointReport
     snapshot: readSnapshot(ledger, label),
     set: config.set,
     lessons: config.lessons,
+    hint: readBenchHint(ledger, label),
     lessonsShown: readLessonsShown(ledger, label, config.set),
     repair: readBenchRepair(ledger, label),
     attempts: readAttempts(ledger, label, config.set),
@@ -172,25 +176,28 @@ export function formatRepair(rounds: number | null | undefined): string {
 
 export function formatReport(report: CheckpointReport): string {
   const { stats, snapshot } = report;
+  const hint = report.hint ?? null;
+  const names = hint === null ? { win: "memory", withArm: "with memory", withoutArm: "without memory" } : { win: `hint ${hint}`, withArm: `hint ${hint}`, withoutArm: "baseline" };
   const lines = [
     `# Benchmark: ${report.label}`,
     "",
     `Verdict: **${stats.verdict}**`,
     "",
     `Set: ${report.set}`,
+    ...(hint === null ? [] : [`Compare: hint ${hint} (with) vs baseline (without)`]),
     `Lessons: ${report.lessons ?? "n/a"}`,
     `Repair: ${formatRepair(report.repair)}`,
     "",
     `- n (counted pairs): ${stats.n}`,
-    `- b (only with kept): ${stats.b}`,
-    `- c (only without kept): ${stats.c}`,
+    `- b (only ${hint === null ? "with" : names.withArm} kept): ${stats.b}`,
+    `- c (only ${hint === null ? "without" : names.withoutArm} kept): ${stats.c}`,
     `- Effect: ${points(stats.effect)} (95% interval ${formatInterval(stats)})`,
-    `- p (memory helps, one-sided exact McNemar): ${fmt(stats.pHelps, 6)}`,
-    `- p (memory harms, one-sided exact McNemar): ${fmt(stats.pHarms, 6)}`,
-    `- Kept rate with memory: ${pct(stats.keptRateWith)}`,
-    `- Kept rate without memory: ${pct(stats.keptRateWithout)}`,
-    `- Mean tokens, with minus without: ${fmt(stats.meanTokenDiff, 0)}`,
-    `- Mean seconds, with minus without: ${fmt(stats.meanSecondsDiff, 1)}`,
+    `- p (${names.win} helps, one-sided exact McNemar): ${fmt(stats.pHelps, 6)}`,
+    `- p (${names.win} harms, one-sided exact McNemar): ${fmt(stats.pHarms, 6)}`,
+    `- Kept rate ${names.withArm}: ${pct(stats.keptRateWith)}`,
+    `- Kept rate ${names.withoutArm}: ${pct(stats.keptRateWithout)}`,
+    `- Mean tokens, ${names.withArm} minus ${names.withoutArm}: ${fmt(stats.meanTokenDiff, 0)}`,
+    `- Mean seconds, ${names.withArm} minus ${names.withoutArm}: ${fmt(stats.meanSecondsDiff, 1)}`,
     `- Memory snapshot: ${snapshot.rows ?? "n/a"} rows, hash ${snapshot.hash ?? "n/a"}`,
     "",
     `## Excluded pairs (${stats.excluded.length})`,
@@ -199,7 +206,9 @@ export function formatReport(report: CheckpointReport): string {
     "",
     "## Items",
     "",
-    "| item | with | without | reasons (with / without) | lessons shown | attempts (with / without) |",
+    hint === null
+      ? "| item | with | without | reasons (with / without) | lessons shown | attempts (with / without) |"
+      : `| item | hint ${hint} | baseline | reasons (hint ${hint} / baseline) | lessons shown | attempts (hint ${hint} / baseline) |`,
     "| --- | --- | --- | --- | --- | --- |",
     ...report.pairs.map(
       (p) =>

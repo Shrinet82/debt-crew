@@ -31,6 +31,10 @@ export interface CrewEnv {
   processEnv?: Record<string, string | undefined>;
   memoryIndex?: MemoryIndex;
   withMemory?: boolean;
+  /** Hint a night's fixer prompts use; baseline when unset. */
+  hint?: string;
+  /** Hint compare bench: the with arm uses this hint, the without arm the baseline. */
+  compareHint?: string;
   agentModel?: ModelProvider;
   window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }

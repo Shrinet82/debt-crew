@@ -8,6 +8,7 @@ export interface Checks {
   filesChanged: number;
   linesChanged: number;
   outOfScopeFiles: string[];
+  suppressionsAdded?: number;
   newSonarIssues: number | null;
   gateStatus: "OK" | "ERROR" | null;
   targetIssuesPresent: number | null;
@@ -34,6 +35,7 @@ export function decideVerdict(checks: Checks, limits: Limits): Decision {
     return reject("DIFF_TOO_LARGE");
   }
   if (checks.outOfScopeFiles.length > 0) return reject("FILE_OUT_OF_SCOPE");
+  if ((checks.suppressionsAdded ?? 0) > 0) return reject("SUPPRESSION_ADDED");
   const { newSonarIssues, gateStatus, targetIssuesPresent } = checks;
   if (newSonarIssues === null || gateStatus === null || targetIssuesPresent === null) {
     return reject("SONAR_TIMEOUT");

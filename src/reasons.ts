@@ -10,6 +10,7 @@ export const REASONS = {
   LINT_FAIL: { retryable: true, countsTowardPause: true, sentence: "Lint failed after the change." },
   DIFF_TOO_LARGE: { retryable: true, countsTowardPause: true, sentence: "The change touched more files or lines than allowed." },
   FILE_OUT_OF_SCOPE: { retryable: true, countsTowardPause: true, sentence: "The change touched files outside the allowed scope." },
+  SUPPRESSION_ADDED: { retryable: true, countsTowardPause: true, sentence: "The change added or widened a lint, type or Sonar suppression instead of fixing the code." },
   NEW_SONAR_ISSUES: { retryable: true, countsTowardPause: true, sentence: "The change introduced new SonarQube issues." },
   GATE_FAILED: { retryable: true, countsTowardPause: true, sentence: "The SonarQube quality gate failed." },
   TARGET_ISSUE_PRESENT: { retryable: true, countsTowardPause: true, sentence: "The targeted SonarQube issue is still present." },

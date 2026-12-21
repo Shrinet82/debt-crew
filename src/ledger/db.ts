@@ -90,6 +90,26 @@ function migrateOutcomes(db: Database.Database): void {
   migrate.immediate();
 }
 
+const ADAPTATIONS_DDL = `
+CREATE TABLE IF NOT EXISTS adaptations (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('lessons', 'repair', 'prompt_hint')),
+  name TEXT NOT NULL,
+  params TEXT,
+  status TEXT NOT NULL CHECK (status IN ('candidate', 'adopted', 'rejected', 'retired')),
+  evidence_label TEXT,
+  verdict TEXT,
+  effect REAL,
+  ci_low REAL,
+  ci_high REAL,
+  n INTEGER,
+  decided_utc TEXT,
+  note TEXT,
+  created_utc TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS adaptations_kind_label ON adaptations (kind, evidence_label);
+`;
+
 export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledger {
   const db = new Database(path);
   db.pragma("busy_timeout = 5000");
@@ -102,6 +122,7 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   if (!itemColumns.includes("plan_rank")) db.exec("ALTER TABLE items ADD COLUMN plan_rank INTEGER");
   migrateOutcomes(db);
   if (!tableColumns(db, "lessons").includes("match_text")) db.exec("ALTER TABLE lessons ADD COLUMN match_text TEXT");
+  db.exec(ADAPTATIONS_DDL);
   return { db, now: options.now ?? defaultNow, onEvent: options.onEvent };
 }
 
@@ -1022,4 +1043,119 @@ export function incrementRunsUsed(ledger: Ledger, runId: string): number {
     runs_used: number;
   };
   return row.runs_used;
+}
+
+export type AdaptationKind = "lessons" | "repair" | "prompt_hint";
+export type AdaptationStatus = "candidate" | "adopted" | "rejected" | "retired";
+
+export interface Adaptation {
+  id: number;
+  kind: AdaptationKind;
+  name: string;
+  params: Json | null;
+  status: AdaptationStatus;
+  evidenceLabel: string | null;
+  verdict: string | null;
+  effect: number | null;
+  ciLow: number | null;
+  ciHigh: number | null;
+  n: number | null;
+  decidedUtc: string | null;
+  note: string | null;
+  createdUtc: string;
+}
+
+export type NewAdaptation = Omit<Adaptation, "id" | "createdUtc" | "decidedUtc">;
+
+interface RawAdaptation {
+  id: number;
+  kind: AdaptationKind;
+  name: string;
+  params: string | null;
+  status: AdaptationStatus;
+  evidence_label: string | null;
+  verdict: string | null;
+  effect: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  n: number | null;
+  decided_utc: string | null;
+  note: string | null;
+  created_utc: string;
+}
+
+function toAdaptation(r: RawAdaptation): Adaptation {
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: r.name,
+    params: r.params === null ? null : (JSON.parse(r.params) as Json),
+    status: r.status,
+    evidenceLabel: r.evidence_label,
+    verdict: r.verdict,
+    effect: r.effect,
+    ciLow: r.ci_low,
+    ciHigh: r.ci_high,
+    n: r.n,
+    decidedUtc: r.decided_utc,
+    note: r.note,
+    createdUtc: r.created_utc,
+  };
+}
+
+/** The recorded adaptation for a kind and evidence label, or null. */
+export function getAdaptation(ledger: Ledger, kind: AdaptationKind, label: string): Adaptation | null {
+  const row = ledger.db
+    .prepare("SELECT * FROM adaptations WHERE kind = ? AND evidence_label = ?")
+    .get(kind, label) as RawAdaptation | undefined;
+  return row ? toAdaptation(row) : null;
+}
+
+/** Records an adaptation decision and its `adaptation_decided` event; a repeat returns the recorded row unchanged. */
+export function recordAdaptation(ledger: Ledger, a: NewAdaptation): { adaptation: Adaptation; created: boolean } {
+  const now = ledger.now();
+  const info = ledger.db
+    .prepare(
+      `INSERT OR IGNORE INTO adaptations
+         (kind, name, params, status, evidence_label, verdict, effect, ci_low, ci_high, n, decided_utc, note, created_utc)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      a.kind,
+      a.name,
+      a.params === null ? null : JSON.stringify(a.params),
+      a.status,
+      a.evidenceLabel,
+      a.verdict,
+      a.effect,
+      a.ciLow,
+      a.ciHigh,
+      a.n,
+      now,
+      a.note,
+      now,
+    );
+  const row = ledger.db
+    .prepare("SELECT * FROM adaptations WHERE kind = ? AND evidence_label IS ?")
+    .get(a.kind, a.evidenceLabel) as RawAdaptation;
+  const adaptation = toAdaptation(row);
+  const created = info.changes > 0;
+  if (created) {
+    recordEvent(ledger, {
+      type: "adaptation_decided",
+      detail: { kind: a.kind, label: a.evidenceLabel, status: a.status, verdict: a.verdict, effect: a.effect, n: a.n },
+    });
+  }
+  return { adaptation, created };
+}
+
+/** Every adaptation, newest first. */
+export function listAdaptations(ledger: Ledger): Adaptation[] {
+  const rows = ledger.db.prepare("SELECT * FROM adaptations ORDER BY id DESC").all() as RawAdaptation[];
+  return rows.map(toAdaptation);
+}
+
+/** True when an adaptation of the kind is adopted. */
+export function hasAdopted(ledger: Ledger, kind: AdaptationKind): boolean {
+  return ledger.db.prepare("SELECT 1 AS one FROM adaptations WHERE kind = ? AND status = 'adopted' LIMIT 1").get(kind) !== undefined;
 }

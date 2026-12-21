@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildFixerPrompt, changedLines, type RetryInput, type SimilarExample } from "../agents/fixer-prompt.js";
+import { DEFAULT_HINT } from "../agents/hints.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
   cleanKeepNodeModules,
@@ -68,6 +69,7 @@ import {
   outOfScopeFiles,
 } from "./pure.js";
 import { checkEnv, runShell, tail } from "./shell.js";
+import { addedSuppressions } from "./suppressions.js";
 import type { StepOutput } from "./step.js";
 
 export class FixerMisconfiguredError extends Error {
@@ -233,7 +235,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
     const stored = firstMemory(ctx) ?? await runMemoryStep(ctx, {
       memoryIndex: env.memoryIndex,
-      withMemory: env.withMemory !== false && row.benchArm !== "without",
+      withMemory: env.withMemory !== false && (env.compareHint !== undefined || row.benchArm !== "without"),
       ruleKey: row.ruleKey,
       file: row.file,
       issueMessages: issues.map((i) => i.message),
@@ -252,6 +254,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       similar,
       lessons: getLessonsByIds(ctx.ledger, stored.lessonIds ?? []).map((l) => l.text),
       withMemory: stored.withMemory,
+      hint: env.compareHint === undefined ? env.hint : row.benchArm === "with" ? env.compareHint : DEFAULT_HINT,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),
@@ -344,6 +347,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
     }
     const stat = await diffStat(worktree, baseSha(ctx));
     const outOfScope = outOfScopeFiles(stat.files, row.file);
+    const suppressions = addedSuppressions(await diffText(worktree, baseSha(ctx), "HEAD")).map((s) => ({ ...s }));
     const checks: Checks = {
       buildExit: exits.build,
       testExit: exits.test,
@@ -352,6 +356,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       filesChanged: stat.files.length,
       linesChanged: stat.linesChanged,
       outOfScopeFiles: outOfScope,
+      suppressionsAdded: suppressions.length,
       newSonarIssues: 0,
       gateStatus: "OK",
       targetIssuesPresent: 0,
@@ -367,6 +372,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
         filesChanged: stat.files.length,
         linesChanged: stat.linesChanged,
         outOfScopeFiles: outOfScope,
+        suppressions,
         output: tails,
       },
     };
@@ -486,6 +492,7 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       filesChanged: asNumber(local.filesChanged) ?? 0,
       linesChanged: asNumber(local.linesChanged) ?? 0,
       outOfScopeFiles: asStringArray(local.outOfScopeFiles),
+      suppressionsAdded: Array.isArray(local.suppressions) ? local.suppressions.length : 0,
       newSonarIssues: asNumber(sonar.newSonarIssues),
       gateStatus: gate === "OK" || gate === "ERROR" ? gate : null,
       targetIssuesPresent: asNumber(sonar.targetIssuesPresent),

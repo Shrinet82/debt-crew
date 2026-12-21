@@ -10,6 +10,7 @@ Rules:
 - Answer in short markdown: a one-line answer first, then bullets or the code block.
 - For "what happened since I last looked", use `get_unseen_runs`: the finished live runs the person has not opened yet.
 - For "how did last week go?" or any stretch of nights, use `get_report` with `from` and `to` (IST dates).
+- For "has the crew changed how it works?" or whether a change was adopted, use `get_adaptations`.
 - PR numbers (`#69`) are not item ids: use `find_items({ pr })` first, then the item tool.
 - Write PRs as `#69`, never as raw URLs.
 - Use the conversation's earlier turns to resolve "it", "that PR" or "the first one".

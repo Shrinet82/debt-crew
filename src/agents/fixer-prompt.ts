@@ -1,6 +1,7 @@
 import type { RuleRecord } from "../memory/record.js";
 import type { SonarIssue } from "../clients/sonar.js";
 import { REASONS } from "../reasons.js";
+import { hintText } from "./hints.js";
 
 export const MAX_SECTION_CHARS = 3000;
 
@@ -39,6 +40,8 @@ export interface FixerPromptInput {
   limits: { maxFiles: number; maxLines: number };
   ruleRecord?: RuleRecord;
   withMemory?: boolean;
+  /** Name of the regex hint, see `hints.ts`; defaults to `baseline`. */
+  hint?: string | undefined;
   similar?: SimilarExample[];
   lessons?: string[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
@@ -88,12 +91,13 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     `- Change at most ${limits.maxFiles} files and ${limits.maxLines} changed lines.`,
     "- Do not run commands.",
     "- Do not commit.",
+    "- Never add or widen `eslint-disable`, `@ts-ignore`, `NOSONAR` or similar suppressions; fix the code.",
     "- Change nothing only if every rewrite would change behaviour, and then say which behaviour.",
     "",
     "## Task",
     "",
     "The SonarQube finding is the target. Change the code so SonarQube no longer reports this issue, while keeping behaviour the same. Do not argue that the finding is a false positive.",
-    "For regex findings such as S8786, a fix usually means removing the ambiguity: anchor the pattern, use a possessive-style rewrite with lookahead, bound the repetition, or split into simple string checks.",
+    hintText(input.hint),
   );
   if (input.lessons && input.lessons.length > 0 && input.withMemory !== false) {
     out.push("", "## Lessons from past failures", "");

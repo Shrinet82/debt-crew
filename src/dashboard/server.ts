@@ -41,7 +41,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { parseChatInput, type ChatInput, type CrewChat } from "../agents/crew-chat.js";
-import type { Ledger } from "../ledger/db.js";
+import { listAdaptations, type Ledger } from "../ledger/db.js";
 import { readChatUsage, type ChatTotals } from "./chat-usage.js";
 import { answerHtml, ASK_PATH, askPage, CHAT_OFF, isJsonContentType, isOwnOrigin, MAX_ASK_BODY, readBody } from "./ask.js";
 import {
@@ -69,6 +69,7 @@ import { buildUnseen, recordVisit } from "./seen.js";
 import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage, type NightView } from "./pages.js";
 import { buildReports, dispositionOf, download, isReportFormat, nightFilename, rangeFilename } from "./reports.js";
 import { reportPage, reportsPage } from "./reports-page.js";
+import { adaptPage } from "./adapt-page.js";
 import { usagePage } from "./usage-page.js";
 import { buildUsage } from "./usage.js";
 
@@ -174,6 +175,7 @@ const PAGE_ROUTES: readonly PageRoute[] = [
   { path: "/runs/:id", render: (c, q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d, queryOf(q))) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
+  { path: "/adapt", render: (c) => adaptPage(listAdaptations(c.ledger)) },
   { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q), rangeOf(q)), queryOf(q)), ranged: true },
   { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c), rangeOf(q)), queryOf(q)), ranged: true },
   { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "", c.chatUnavailable ?? CHAT_OFF) },
