@@ -1,5 +1,5 @@
 import { tokensOf, type Scope } from "./data.js";
-import { html, idLink, itemHref, pct, prLink, runHref, searchText, table, verdictBadge, verdictWord, type Column, type PageParts, type SafeHtml } from "./html.js";
+import { html, idLink, itemHref, pct, prLink, retryNote, runHref, searchText, table, verdictBadge, verdictWord, type Column, type PageParts, type SafeHtml } from "./html.js";
 import { col, DASH, fit, kpi, listPanel, metricColumns, num, pageHead, panel, reasonCell, segmented } from "./parts.js";
 import { keptAttempt, type AgentUsage, type AttemptTokens, type RunUsage, type Spender, type Usage } from "./usage.js";
 import { compact, dotStrip, hbars, legend, median, pathText, usd, type HBar } from "./viz.js";
@@ -111,7 +111,7 @@ function spenders(list: readonly Spender[], query: string): SafeHtml {
     title: "Top spenders",
     columns: [
       col("final", (s) => verdictBadge(s.verdict, s.attempts), (s) => verdictWord(s.verdict, s.attempts)),
-      col("item", (s) => idLink(itemHref(s.id), s.id), (s) => s.id),
+      col("item", (s) => html`${idLink(itemHref(s.id), s.id)}${retryNote(s.retryOf)}`, (s) => s.id),
       col("run", (s) => idLink(runHref(s.runId), s.runId), (s) => s.runId),
       col("rule", (s) => html`<code>${s.ruleKey}</code>`, (s) => s.ruleKey),
       col("file", (s) => pathText(s.file), (s) => s.file),

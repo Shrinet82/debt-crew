@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --coverage",
+    "requeue": "node dist/cli/requeue.js",
     "bench:reserve": "node dist/cli/bench-reserve.js",
     "bench": "node dist/cli/bench.js",
     "bench:report": "node dist/cli/bench-report.js",

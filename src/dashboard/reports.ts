@@ -30,6 +30,8 @@ export interface ReportItem {
   night: string;
   runId: string;
   itemId: string;
+  /** The rejected item this one retries, or null. */
+  retryOf: string | null;
   rule: string;
   file: string;
   verdict: string | null;
@@ -182,6 +184,7 @@ export function buildReports(ledger: Ledger, repo: string, range: DateRange, onl
           night,
           runId: r.runId,
           itemId: r.id,
+          retryOf: r.retryOf,
           rule: r.ruleKey,
           file: r.file,
           verdict: r.verdict,
@@ -237,7 +240,7 @@ export function rangeMarkdown(data: ReportsData): string {
   return [title, `## Range summary\n\n${summaryLines(data.summary).join("\n")}\n`, ...nights].join("\n");
 }
 
-const CSV_HEAD = ["night", "run id", "item id", "rule", "file", "final verdict", "reason", "attempts", "PR", "time to fix (s)", "tokens", "cost (USD)", "lines changed"];
+const CSV_HEAD = ["night", "run id", "item id", "retry of", "rule", "file", "final verdict", "reason", "attempts", "PR", "time to fix (s)", "tokens", "cost (USD)", "lines changed"];
 
 /** One CSV cell: formula starters get a leading quote, and quotes, commas and line breaks are escaped. */
 export function csvCell(value: string | number | null): string {
@@ -251,6 +254,7 @@ const itemRow = (i: ReportItem): (string | number | null)[] => [
   i.night,
   i.runId,
   i.itemId,
+  i.retryOf,
   i.rule,
   i.file,
   i.verdict,

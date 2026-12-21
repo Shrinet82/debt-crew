@@ -116,7 +116,7 @@ export function openLedger(path: string, options: OpenLedgerOptions = {}): Ledge
   db.pragma("journal_mode = WAL");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
   const itemColumns = tableColumns(db, "items");
-  for (const name of ["severity", "bench_of", "bench_label", "bench_arm"]) {
+  for (const name of ["severity", "bench_of", "bench_label", "bench_arm", "retry_of"]) {
     if (!itemColumns.includes(name)) db.exec(`ALTER TABLE items ADD COLUMN ${name} TEXT`);
   }
   if (!itemColumns.includes("plan_rank")) db.exec("ALTER TABLE items ADD COLUMN plan_rank INTEGER");
@@ -147,14 +147,15 @@ export interface NewItem {
   benchOf?: string | null;
   benchLabel?: string | null;
   benchArm?: string | null;
+  retryOf?: string | null;
 }
 
 export function insertItem(ledger: Ledger, item: NewItem): void {
   ledger.db
     .prepare(
       `INSERT OR IGNORE INTO items
-         (id, run_id, rule_key, file, issue_keys, base_sha, severity, bench_of, bench_label, bench_arm)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, run_id, rule_key, file, issue_keys, base_sha, severity, bench_of, bench_label, bench_arm, retry_of)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       item.id,
@@ -167,6 +168,7 @@ export function insertItem(ledger: Ledger, item: NewItem): void {
       item.benchOf ?? null,
       item.benchLabel ?? null,
       item.benchArm ?? null,
+      item.retryOf ?? null,
     );
 }
 
@@ -581,6 +583,7 @@ export interface ItemRow {
   benchOf: string | null;
   benchLabel: string | null;
   benchArm: string | null;
+  retryOf: string | null;
   planRank: number | null;
 }
 
@@ -596,6 +599,7 @@ interface RawItem {
   bench_of?: string | null;
   bench_label?: string | null;
   bench_arm?: string | null;
+  retry_of?: string | null;
   plan_rank?: number | null;
 }
 
@@ -612,6 +616,7 @@ function toItemRow(raw: RawItem): ItemRow {
     benchOf: raw.bench_of ?? null,
     benchLabel: raw.bench_label ?? null,
     benchArm: raw.bench_arm ?? null,
+    retryOf: raw.retry_of ?? null,
     planRank: raw.plan_rank ?? null,
   };
 }
@@ -736,6 +741,55 @@ export function listRejectedItems(ledger: Ledger, skippedReason: string): string
     )
     .all(skippedReason) as { id: string }[];
   return rows.map((r) => r.id);
+}
+
+export interface RejectedLiveItem {
+  id: string;
+  ruleKey: string;
+  file: string;
+  issueKeys: string[];
+  severity: string | null;
+  /** Reason code of the item's last outcome, or null when none was recorded. */
+  previousReason: string | null;
+}
+
+/**
+ * Live items whose final status is rejected, that are not reserved for a benchmark and have no retry yet,
+ * oldest first.
+ */
+export function listRetryable(ledger: Ledger): RejectedLiveItem[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT i.id, i.rule_key, i.file, i.issue_keys, i.severity,
+              (SELECT o.reason_code FROM outcomes o WHERE o.item_id = i.id ORDER BY o.attempt DESC LIMIT 1) AS reason
+       FROM items i
+       WHERE i.status = 'rejected' AND i.bench_of IS NULL
+         AND i.id NOT IN (SELECT item_id FROM benchmark_items)
+         AND i.id NOT IN (SELECT item_id FROM benchmark_sets)
+         AND NOT EXISTS (SELECT 1 FROM items r WHERE r.retry_of = i.id)
+       ORDER BY i.rowid`,
+    )
+    .all() as { id: string; rule_key: string; file: string; issue_keys: string; severity: string | null; reason: string | null }[];
+  return rows.map((r) => ({
+    id: r.id,
+    ruleKey: r.rule_key,
+    file: r.file,
+    issueKeys: JSON.parse(r.issue_keys) as string[],
+    severity: r.severity,
+    previousReason: r.reason,
+  }));
+}
+
+/** Gives live queued or claimed items that have no base commit yet (retries) the current target head. */
+export function fillMissingBaseSha(ledger: Ledger, sha: string): number {
+  return ledger.db
+    .prepare("UPDATE items SET base_sha = ? WHERE base_sha IS NULL AND bench_of IS NULL AND status IN ('queued', 'claimed')")
+    .run(sha).changes;
+}
+
+/** True when an item with this id exists. */
+export function itemExists(ledger: Ledger, id: string): boolean {
+  return ledger.db.prepare("SELECT 1 AS one FROM items WHERE id = ?").get(id) !== undefined;
 }
 
 /** Queued items of a rule that have no outcome and are not benchmark copies. */

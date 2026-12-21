@@ -194,7 +194,7 @@ const newIdSets = (): IdSets => ({ runs: new Set(), items: new Set(), prs: new S
 
 function addId(key: string, value: string, inItem: boolean, ids: IdSets): void {
   if (key === "runId" || key === "scoutedIn") ids.runs.add(value);
-  else if (key === "itemId" || key === "benchOf" || (key === "id" && inItem)) ids.items.add(value);
+  else if (key === "itemId" || key === "benchOf" || key === "retryOf" || (key === "id" && inItem)) ids.items.add(value);
 }
 
 /** Adds the run ids, item ids and PR numbers a tool result names. */
@@ -432,7 +432,7 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: "get_item",
     description:
-      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events. For the code change itself (before/after, how it was fixed) set diff to true: it returns the final attempt's patch (or that of `attempt`) with file, rule, issue messages and lines changed; the patch is cut at 4,000 characters (truncated: true). PR numbers (`#69`) are not item ids: use find_items({ pr }) first, then this tool; an id that is not an item but reads as a PR number is resolved through the PR (resolvedFrom: \"pr\").",
+      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; retryOf (the rejected item a fresh retry repeats, with retried for its final result) and retries (the retries queued for it); closeout and events. For the code change itself (before/after, how it was fixed) set diff to true: it returns the final attempt's patch (or that of `attempt`) with file, rule, issue messages and lines changed; the patch is cut at 4,000 characters (truncated: true). PR numbers (`#69`) are not item ids: use find_items({ pr }) first, then this tool; an id that is not an item but reads as a PR number is resolved through the PR (resolvedFrom: \"pr\").",
     properties: {
       itemId: ITEM_ID,
       diff: { type: "boolean", description: "Return only the code change of one attempt (patch, file, rule, issue messages, lines changed)." },

@@ -24,6 +24,17 @@ export interface RejectedReason {
   count: number;
 }
 
+/** A retry of an earlier rejection the run worked on, with the original's reason and the new verdict. */
+export interface RetryResult {
+  itemId: string;
+  retryOf: string;
+  /** The original's reason code, or null when none was recorded. */
+  previousReason: string | null;
+  kept: boolean;
+  /** The retry's own reason code when it was not kept. */
+  reason: string | null;
+}
+
 export interface KeptPr {
   itemId: string;
   prNumber: number;
@@ -74,6 +85,8 @@ export interface ReportFacts {
   keptPercent: string | null;
   rejectedReasons: RejectedReason[];
   keptPrs: KeptPr[];
+  /** Retries of earlier failures the run worked on. */
+  retries: RetryResult[];
   pauses: { ruleKey: string }[];
   resumes: number;
   stoppedBetween: number;
@@ -125,6 +138,7 @@ interface ItemTally {
   repaired: number;
   reasons: Map<string, number>;
   keptPrs: KeptPr[];
+  retries: RetryResult[];
   outcomes: AttemptResult[];
 }
 
@@ -133,14 +147,26 @@ interface ItemTally {
  * An item with no outcome in the run (in progress, or cut by the window end) is not counted as tried.
  */
 function tallyRunItems(ledger: Ledger, runId: string, repo: string): ItemTally {
-  const t: ItemTally = { tried: 0, kept: 0, rejected: 0, repaired: 0, reasons: new Map(), keptPrs: [], outcomes: [] };
+  const t: ItemTally = { tried: 0, kept: 0, rejected: 0, repaired: 0, reasons: new Map(), keptPrs: [], retries: [], outcomes: [] };
   const byItem = attemptResultsByItem(ledger, runId);
+  let everyAttempt: ReturnType<typeof attemptResultsByItem> | undefined;
   for (const itemId of itemsWorkedInRun(ledger, runId)) {
     const outcomes = byItem.get(itemId);
     if (!outcomes || getItem(ledger, itemId)?.benchOf !== null) continue;
     t.tried++;
     t.outcomes.push(...outcomes);
     const last = outcomes.at(-1)!;
+    const retryOf = getItem(ledger, itemId)?.retryOf ?? null;
+    if (retryOf !== null) {
+      everyAttempt ??= attemptResultsByItem(ledger);
+      t.retries.push({
+        itemId,
+        retryOf,
+        previousReason: everyAttempt.get(retryOf)?.at(-1)?.reasonCode ?? null,
+        kept: last.verdict === KEEP,
+        reason: last.verdict === KEEP ? null : (last.reasonCode ?? null),
+      });
+    }
     if (last.verdict === KEEP) {
       t.kept++;
       if (last.attempt > 1) t.repaired++;
@@ -176,7 +202,7 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
   if (!run) throw new Error(`unknown run: ${runId}`);
   const events = listEvents(ledger, runId);
   const nowMs = Date.parse(nowIso ?? ledger.now());
-  const { tried, kept, rejected, repaired, reasons, keptPrs, outcomes } = tallyRunItems(ledger, runId, repo);
+  const { tried, kept, rejected, repaired, reasons, keptPrs, retries, outcomes } = tallyRunItems(ledger, runId, repo);
 
   let tirionRuns = 0;
   let tirionTokenSum = 0;
@@ -230,6 +256,7 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
       count,
     })),
     keptPrs,
+    retries,
     pauses: events
       .filter((e) => e.type === "rule_paused")
       .map((e) => ({ ruleKey: String(obj(e.detail).ruleKey ?? obj(e.detail).rule ?? "") })),
