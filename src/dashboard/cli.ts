@@ -180,9 +180,10 @@ export async function runDashboardCli(o: DashboardCliOptions): Promise<RunningDa
     return { exitCode: EXIT_CONFIG };
   }
   const ledger = openReadOnlyLedger(ledgerPath);
-  const chat = setup.state === "on" ? new CrewChat({ ledger, repo, provider: setup.provider, prices: setup.prices, log: (line) => o.out(`${line}\n`) }) : null;
+  const dataDir = dataDirOf(o.repoRoot, o.env);
+  const chat = setup.state === "on" ? new CrewChat({ ledger, repo, dataDir, provider: setup.provider, prices: setup.prices, log: (line) => o.out(`${line}\n`) }) : null;
   const chatUnavailable = setup.state === "on" ? null : setup.reason;
-  const server = createDashboardServer({ ledger, repo, chat, chatUnavailable }, (line) => o.err(`${line}\n`));
+  const server = createDashboardServer({ ledger, repo, chat, chatUnavailable, dataDir }, (line) => o.err(`${line}\n`));
   try {
     await listen(server, args.port, args.host);
   } catch (e) {

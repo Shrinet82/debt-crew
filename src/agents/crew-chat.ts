@@ -17,6 +17,7 @@ import {
   buildTouchPoints,
   getItemDetail,
   getRunDetail,
+  itemTimings,
   listBenchmarks,
   listEvents,
   listItemResults,
@@ -25,7 +26,11 @@ import {
   type ItemResult,
   type Scope,
 } from "../dashboard/data.js";
+import { appendChatUsage, readChatUsage, type ChatUsageRecord } from "../dashboard/chat-usage.js";
 import { pct } from "../dashboard/html.js";
+import { parseRange } from "../dashboard/range.js";
+import { buildReports } from "../dashboard/reports.js";
+import { buildUnseen } from "../dashboard/seen.js";
 import { buildUsage } from "../dashboard/usage.js";
 import { getItem, type Ledger } from "../ledger/db.js";
 import { costUsd, type Prices } from "./dispatcher.js";
@@ -37,6 +42,8 @@ export const MAX_TOOL_CALLS = 8;
 export const CHAT_TIMEOUT_MS = 60_000;
 export const MAX_TEXT_CHARS = 2_000;
 export const MAX_ROWS = 50;
+/** The longest code change a `get_item` diff view returns. */
+export const MAX_DIFF_CHARS = 4_000;
 
 export interface ChatTurn {
   role: "user" | "assistant";
@@ -81,6 +88,8 @@ export interface ChatResult {
 export interface ChatData {
   ledger: Ledger;
   repo: string | null;
+  /** The data directory holding the chat usage log; absent or null when chat usage is not kept. */
+  dataDir?: string | null;
 }
 
 export interface CrewChatDeps extends ChatData {
@@ -112,9 +121,12 @@ export function parseChatInput(body: unknown): ChatInput | string {
   return { question, history };
 }
 
-function trimValue(v: unknown, cut: { any: boolean }): JsonValue {
+/** Fields of a tool result that have already been cut to their own limit. */
+const OWN_LIMIT: ReadonlySet<string> = new Set(["patch"]);
+
+function trimValue(v: unknown, cut: { any: boolean }, key = ""): JsonValue {
   if (typeof v === "string") {
-    if (v.length <= MAX_TEXT_CHARS) return v;
+    if (v.length <= MAX_TEXT_CHARS || OWN_LIMIT.has(key)) return v;
     cut.any = true;
     return `${v.slice(0, MAX_TEXT_CHARS)}… [cut; ${v.length} characters in all]`;
   }
@@ -126,7 +138,7 @@ function trimValue(v: unknown, cut: { any: boolean }): JsonValue {
     const out: Record<string, JsonValue> = {};
     for (const [k, x] of Object.entries(v)) {
       if (x === undefined) continue;
-      out[k] = trimValue(x, cut);
+      out[k] = trimValue(x, cut, k);
       if (Array.isArray(x) && x.length > MAX_ROWS) out[`${k}Total`] = x.length;
     }
     return out;
@@ -284,11 +296,37 @@ function matchesItem(r: ItemResult, input: ToolInput): boolean {
   );
 }
 
+/** The PR number a value names (`69`, "69", "#69"), or null when it is not one. */
+export function parsePr(v: unknown): number | null {
+  const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim().replace(/^#/, "") : "";
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** The ids of the items whose final or any attempt has this PR number, in ledger order. */
+function itemIdsOfPr(d: ChatData, pr: number): string[] {
+  const rows = d.ledger.db.prepare("SELECT DISTINCT item_id FROM outcomes WHERE pr_number = ? ORDER BY rowid").all(pr) as { item_id: string }[];
+  return rows.map((r) => r.item_id);
+}
+
+/** The item an id names: the id itself when the ledger has it, else the item of the PR it reads as (`#69`, `69`). */
+export function resolveItemId(d: ChatData, raw: unknown): { id: string; resolvedFrom?: "pr" } {
+  const id = String(raw);
+  if (getItem(d.ledger, id) !== undefined) return { id };
+  const pr = parsePr(id);
+  const found = pr === null ? undefined : itemIdsOfPr(d, pr)[0];
+  return found === undefined ? { id } : { id: found, resolvedFrom: "pr" };
+}
+
 function findItems(d: ChatData, input: ToolInput): unknown {
   const runId = str(input, "runId");
+  const pr = input.pr === undefined ? null : parsePr(input.pr);
+  if (input.pr !== undefined && pr === null) return { total: 0, truncated: false, items: [], note: "pr is not a PR number" };
+  const prItems = pr === null ? null : new Set(itemIdsOfPr(d, pr));
   const all = runId === undefined ? listItemResults(d.ledger, { kinds: ALL_KINDS }) : getRunDetail(d.ledger, runId, d.repo)?.items;
   if (all === undefined) return null;
-  const matches = all.filter((r) => matchesItem(r, input));
+  const matches = all.filter((r) => matchesItem(r, input) && (prItems === null || prItems.has(r.id) || r.prNumber === pr));
   const limit = limitOf(input);
   return { total: matches.length, truncated: matches.length > limit, items: matches.slice(0, limit) };
 }
@@ -299,6 +337,63 @@ function events(d: ChatData, input: ToolInput): unknown {
   if (runId !== undefined && !runExists(d.ledger, runId)) return null;
   if (itemId !== undefined && getItem(d.ledger, itemId) === undefined) return null;
   return listEvents(d.ledger, { runId, itemId, limit: limitOf(input) });
+}
+
+/** A run with its items sorted by when they were decided (oldest first, undecided last), each with its start and decision time. */
+function runWithTimes(d: ChatData, input: ToolInput): unknown {
+  const detail = getRunDetail(d.ledger, String(input.runId), d.repo);
+  if (detail === null) return null;
+  const times = itemTimings(d.ledger, detail.items);
+  const items = detail.items
+    .map((it) => ({ ...it, startedUtc: times.get(it.id)?.startedUtc ?? null, decidedUtc: times.get(it.id)?.decidedUtc ?? null }))
+    .sort((a, b) => (a.decidedUtc === null ? 1 : 0) - (b.decidedUtc === null ? 1 : 0) || (a.decidedUtc ?? "").localeCompare(b.decidedUtc ?? ""));
+  return { ...detail, items };
+}
+
+function issueMessages(text: string | null | undefined): string[] {
+  if (text === null || text === undefined || text === "") return [];
+  try {
+    const v = JSON.parse(text) as unknown;
+    return Array.isArray(v) ? v.filter((m): m is string => typeof m === "string") : [text];
+  } catch {
+    return [text];
+  }
+}
+
+/** The code change of an item's final (or given) attempt: diff as `patch` cut at 4,000 characters, file, rule, issue messages, lines changed. */
+function itemPatch(d: ChatData, input: ToolInput): unknown {
+  const { id: itemId, resolvedFrom } = resolveItemId(d, input.itemId);
+  const detail = getItemDetail(d.ledger, itemId, d.repo);
+  if (detail === null) return null;
+  const want = typeof input.attempt === "number" && Number.isFinite(input.attempt) ? Math.floor(input.attempt) : null;
+  const attempt = want === null ? (detail.attempts.findLast((a) => a.verdict !== null) ?? detail.attempts.at(-1)) : detail.attempts.find((a) => a.attempt === want);
+  const base = { itemId, ...(resolvedFrom === undefined ? {} : { resolvedFrom }), ruleKey: detail.item.ruleKey, file: detail.item.file };
+  if (attempt === undefined) return { ...base, attempt: want, patch: null, truncated: false, note: "the item has no such attempt" };
+  const row = d.ledger.db.prepare("SELECT issue_messages FROM outcomes WHERE item_id = ? AND attempt = ?").get(itemId, attempt.attempt) as
+    | { issue_messages: string | null }
+    | undefined;
+  const diff = attempt.diff;
+  const cut = diff !== null && diff.length > MAX_DIFF_CHARS;
+  return {
+    ...base,
+    attempt: attempt.attempt,
+    runId: attempt.runId,
+    verdict: attempt.verdict,
+    reasonCode: attempt.reasonCode,
+    prNumber: attempt.prNumber,
+    linesChanged: attempt.linesChanged,
+    issueMessages: issueMessages(row?.issue_messages),
+    patch: diff === null || !cut ? diff : diff.slice(0, MAX_DIFF_CHARS),
+    patchChars: diff?.length ?? 0,
+    truncated: cut,
+  };
+}
+
+function itemOrPatch(d: ChatData, input: ToolInput): unknown {
+  if (input.diff === true) return itemPatch(d, input);
+  const { id, resolvedFrom } = resolveItemId(d, input.itemId);
+  const detail = getItemDetail(d.ledger, id, d.repo);
+  return detail === null || resolvedFrom === undefined ? detail : { ...detail, resolvedFrom };
 }
 
 const eventsMissing = (input: ToolInput): string =>
@@ -322,36 +417,42 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: "list_runs",
     description:
-      "Which runs there were and how each went: every run, newest first, with kind (night = live, test = bench), tried, kept, rejected, needed-repair and kept-after-repair counts.",
+      "Which runs there were and how each went: every run, newest first, with kind (night = live, test = bench), start and end times (startedUtc, endedUtc), tried, kept, rejected, needed-repair and kept-after-repair counts.",
     run: (d) => listRuns(d.ledger),
   },
   {
     name: "get_run",
-    description: "What happened in one run: the items it worked on, each with its final verdict in that run, reason code, attempts and PR number.",
+    description:
+      "What happened in one run: the items it worked on, each with its final verdict in that run, reason code, attempts, PR number, and startedUtc and decidedUtc. Items are sorted by decision time, oldest first, so the first item is the first decided; use these times for first, last, before or after questions.",
     properties: { runId: RUN_ID },
     required: ["runId"],
-    run: (d, i) => getRunDetail(d.ledger, String(i.runId), d.repo),
+    run: runWithTimes,
     missing: (i) => `run ${String(i.runId)}`,
   },
   {
     name: "get_item",
     description:
-      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events.",
-    properties: { itemId: ITEM_ID },
+      "Why was an item kept or rejected, and was it ever fixed: its rule and file, the run that scouted it (scoutedIn), per attempt the run that worked it, steps, check output tails, diff, lessons shown, verdict and PR; its bench and repair copies with their final verdicts, or for a copy its original; closeout and events. For the code change itself (before/after, how it was fixed) set diff to true: it returns the final attempt's patch (or that of `attempt`) with file, rule, issue messages and lines changed; the patch is cut at 4,000 characters (truncated: true). PR numbers (`#69`) are not item ids: use find_items({ pr }) first, then this tool; an id that is not an item but reads as a PR number is resolved through the PR (resolvedFrom: \"pr\").",
+    properties: {
+      itemId: ITEM_ID,
+      diff: { type: "boolean", description: "Return only the code change of one attempt (patch, file, rule, issue messages, lines changed)." },
+      attempt: { type: "integer", minimum: 1, description: "With diff: the attempt to show; the final attempt when absent." },
+    },
     required: ["itemId"],
-    run: (d, i) => getItemDetail(d.ledger, String(i.itemId), d.repo),
+    run: itemOrPatch,
     missing: (i) => `item ${String(i.itemId)}`,
   },
   {
     name: "find_items",
     description:
-      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt.",
+      "Which items match a rule, file, verdict or reason: each with its final verdict, reason code, attempts, lines changed and PR. Without runId: all runs, each item once by its final attempt. To find the item of a PR number (`#69`) pass pr.",
     properties: {
       runId: RUN_ID,
       rule: { type: "string", description: "Exact Sonar rule key, such as typescript:S1854." },
       file: { type: "string", description: "Part of the file path." },
       verdict: { type: "string", enum: ["KEEP", "REJECT", "NONE"], description: "Final verdict; NONE for items with no outcome yet." },
       reason: { type: "string", description: "Reason code of the final attempt, such as TEST_FAIL." },
+      pr: { type: ["integer", "string"], description: "A PR number such as 69 or \"#69\": items whose final or any attempt has that PR." },
       limit: LIMIT,
     },
     run: findItems,
@@ -381,13 +482,42 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
 /** Read-only token use and cost, the same data as the dashboard's Usage page and `/api/usage`. */
 export const GET_USAGE_TOOL: ToolSpec = {
   name: "get_usage",
-  description: "Token use and cost per agent, run and item; use for questions about how much the agents spent.",
+  description: "Token use and cost per agent, run and item, with the chat's own totals (all time); use for questions about how much the agents spent.",
   properties: BENCH_FLAG,
-  run: (d, i) => buildUsage(d.ledger, d.repo, scopeOf(i)),
+  run: (d, i) => buildUsage(d.ledger, d.repo, scopeOf(i), d.dataDir ? readChatUsage(d.dataDir) : null),
+};
+
+/** Read-only: the same data as the dashboard's `/api/seen`. */
+export const GET_UNSEEN_TOOL: ToolSpec = {
+  name: "get_unseen_runs",
+  description: "Runs the user has not opened yet (finished live night runs), oldest first, with the IST night each started in; use for 'what happened since I last looked'.",
+  run: (d) => buildUnseen(d.ledger, d.dataDir),
+};
+
+/** Read-only: the range summary of the Reports page and its JSON download. */
+export const GET_REPORT_TOOL: ToolSpec = {
+  name: "get_report",
+  description:
+    "How a stretch of nights went: nights, items tried, kept and kept rate, first-try vs final, PRs, rejected by reason, repairs and estimated cost over IST dates from to to (YYYY-MM-DD, inclusive; both optional, none = all nights). Use for 'how did last week go?'.",
+  properties: {
+    from: { type: "string", description: "First IST date, YYYY-MM-DD." },
+    to: { type: "string", description: "Last IST date, YYYY-MM-DD." },
+  },
+  run: (d, i) => {
+    const q = new URLSearchParams();
+    for (const k of ["from", "to"]) {
+      const v = str(i, k);
+      if (v !== undefined) q.set(k, v);
+    }
+    const parsed = parseRange(q);
+    if (parsed.error !== null) return { error: parsed.error };
+    const data = buildReports(d.ledger, d.repo ?? "", parsed.range);
+    return { range: data.range, summary: data.summary, nights: data.nights.map((n) => ({ runId: n.runId, night: n.night, tried: n.facts.itemsTried, kept: n.facts.itemsKept, costUsd: n.costUsd })) };
+  },
 };
 
 /** Every tool the chat agent can call. */
-const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL];
+const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL, GET_REPORT_TOOL];
 
 /** The tool calls, ids seen and stop reason of one question. */
 class ChatSession {
@@ -535,6 +665,18 @@ export function chatLogLine(r: ChatResult): string {
   return `ask: tools=${tools} calls=${r.toolCalls.length} inputTokens=${r.usage.inputTokens} outputTokens=${r.usage.outputTokens} costUsd=${r.usage.costUsd.toFixed(6)} error=${r.error ?? "none"}`;
 }
 
+/** The usage line of one answered question: tokens, cost and tool names, never the question or the answer. */
+export function chatUsageRecord(r: ChatResult, model: string, now: Date = new Date()): ChatUsageRecord {
+  return {
+    ts: now.toISOString(),
+    model,
+    inputTokens: r.usage.inputTokens,
+    outputTokens: r.usage.outputTokens,
+    costUsd: r.usage.costUsd,
+    tools: r.toolCalls.map((c) => c.name),
+  };
+}
+
 /** The chat of one dashboard server: one question at a time. */
 export class CrewChat {
   private running = false;
@@ -549,6 +691,17 @@ export class CrewChat {
     return this.running;
   }
 
+  /** Appends the question's usage to the data directory's log when there is one and the model was used; a failed write is logged, not thrown. */
+  private recordUsage(r: ChatResult): void {
+    const dir = this.deps.dataDir;
+    if (!dir || r.usage.inputTokens + r.usage.outputTokens === 0) return;
+    try {
+      appendChatUsage(dir, chatUsageRecord(r, this.modelId));
+    } catch (e) {
+      this.deps.log?.(`ask: chat usage not recorded: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** The answer, or null while another question is still being answered. */
   tryAsk(input: ChatInput): Promise<ChatResult> | null {
     if (this.running) return null;
@@ -556,6 +709,7 @@ export class CrewChat {
     return askCrew(this.deps, input)
       .then((r) => {
         this.deps.log?.(chatLogLine(r));
+        this.recordUsage(r);
         return r;
       })
       .finally(() => {

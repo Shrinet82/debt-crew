@@ -1,6 +1,7 @@
 import { LIST_SCRIPT, SHELL_SCRIPT } from "./client.js";
 import type { NavTargets } from "./data.js";
 import { iconSvg, LOGO_SVG, type IconName } from "./icons.js";
+import type { RangeInfo } from "./range.js";
 import { BODY_FONT_PX, STYLE } from "./styles.js";
 
 export { BODY_FONT_PX };
@@ -249,7 +250,7 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
 }
 
 /** The page's place in the nav; `run` resolves to Live or Runs, `item` and `none` mark no entry. */
-export type NavKey = "overview" | "live" | "runs" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
+export type NavKey = "overview" | "live" | "runs" | "reports" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
 
 export interface Crumb {
   label: string;
@@ -266,6 +267,8 @@ export interface PageParts {
   crumbs?: Crumb[];
   /** On a run page, the run shown: the Live entry is active when it is the live run. */
   runId?: string;
+  /** Shows the date range control in the topbar. */
+  ranged?: boolean;
 }
 
 /** What the shell shows around every page. */
@@ -275,6 +278,12 @@ export interface ShellInfo {
   lastEventUtc: string | null;
   /** The run the Live entry opens: the run still going, else the newest night, else the newest run. */
   liveRunId: string | null;
+  /** The date range control of a ranged page; null when the page has none. */
+  range?: RangeInfo | null;
+  /** The query (`from=..&to=..`) the sidebar links carry; empty for All. */
+  rangeQuery?: string;
+  /** Finished live runs not opened yet. */
+  unseen?: number;
 }
 
 export interface NavEntry {
@@ -282,15 +291,21 @@ export interface NavEntry {
   href: string | null;
   label: string;
   icon: IconName;
+  /** A count shown as an amber dot beside the label. */
+  count?: number;
 }
 
-export function navEntries(liveRunId: string | null): NavEntry[] {
+const withQuery = (href: string, qs: string): string => (qs === "" ? href : `${href}?${qs}`);
+
+/** The nav entries; the links keep the range query `qs`, and Runs shows the `unseen` count. */
+export function navEntries(liveRunId: string | null, qs = "", unseen = 0): NavEntry[] {
   return [
-    { key: "overview", href: "/", label: "Overview", icon: "overview" },
+    { key: "overview", href: withQuery("/", qs), label: "Overview", icon: "overview" },
     { key: "live", href: liveRunId === null ? null : runHref(liveRunId), label: "Live", icon: "live" },
-    { key: "runs", href: "/runs", label: "Runs", icon: "runs" },
+    { key: "runs", href: withQuery("/runs", qs), label: "Runs", icon: "runs", count: unseen },
+    { key: "reports", href: withQuery("/reports", qs), label: "Reports", icon: "reports" },
     { key: "bench", href: "/bench", label: "Benchmarks", icon: "bench" },
-    { key: "touch", href: "/touch", label: "Touch points", icon: "touch" },
+    { key: "touch", href: withQuery("/touch", qs), label: "Touch points", icon: "touch" },
     { key: "ask", href: "/ask", label: "Ask the crew", icon: "ask" },
   ];
 }
@@ -311,7 +326,8 @@ export function liveText(alive: boolean, lastEventUtc: string | null): string {
 }
 
 function navItem(e: NavEntry, current: boolean): SafeHtml {
-  const inner = html`${icon(e.icon)}<span class="lbl">${e.label}</span>`;
+  const dot = e.count === undefined || e.count <= 0 ? "" : html`<span class="new-dot" title="${e.count} not seen yet">${e.count}<span class="sr"> not seen yet</span></span>`;
+  const inner = html`${icon(e.icon)}<span class="lbl">${e.label}</span>${dot}`;
   if (e.href === null) return html`<li><span class="off" aria-disabled="true" title="${e.label}: no runs yet">${inner}</span></li>`;
   return html`<li><a href="${e.href}" title="${e.label}"${attr("aria-current", current ? "page" : null)}>${inner}</a></li>`;
 }
@@ -320,6 +336,17 @@ function crumbs(list: readonly Crumb[]): SafeHtml {
   return html`<nav class="crumbs" aria-label="Breadcrumb"><ol>${list.map((c, i) =>
     i === list.length - 1 || c.href === undefined ? html`<li${attr("aria-current", i === list.length - 1 ? "page" : null)}>${c.label}</li>` : html`<li>${link(c.href, c.label)}</li>`,
   )}</ol></nav>`;
+}
+
+/** The range control: presets, custom dates, and the active range as a chip with an × to clear it. */
+export function rangeControl(r: RangeInfo): SafeHtml {
+  const presets = r.presets.map((p) => (p.active ? html`<span aria-current="true">${p.label}</span>` : link(p.href, p.label)));
+  const custom = html`<span class="range-custom"><input type="date" data-range-from value="${r.from}" aria-label="From date"><input type="date" data-range-to value="${r.to}" aria-label="To date"><button type="button" class="btn${r.custom ? " primary" : ""}" data-range-apply>Custom</button></span>`;
+  const chip = r.chip === null ? "" : html`<span class="chip range-chip">${r.chip}<a href="${r.clearHref}" aria-label="Clear the date range" title="Clear">×</a></span>`;
+  const note = r.note === null ? "" : html`<span class="small muted" role="status">${r.note}</span>`;
+  const options = r.presets.map((p) => html`<option value="${p.href}"${p.active ? " selected" : ""}>${p.label}</option>`);
+  const select = html`<select class="range-select" data-range-select aria-label="Date range">${options}<option value="custom"${r.custom ? " selected" : ""}>Custom</option></select>`;
+  return html`<div class="range" role="group" aria-label="Date range"${r.custom ? " data-custom" : ""}><div class="seg">${presets}</div>${select}${custom}${chip}${note}</div>`;
 }
 
 export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce: string, shell?: ShellInfo): string {
@@ -332,12 +359,12 @@ export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce:
 <title>${parts.title} · Debt Crew</title><style nonce="${nonce}">${new SafeHtml(STYLE)}</style></head>
 <body><a class="sr skip" href="#main">Skip to content</a>${SVG_DEFS}<div class="shell">
 <aside class="side" aria-label="Sidebar"><a class="brand" href="/" title="Debt Crew">${new SafeHtml(LOGO_SVG)}<span class="lbl">Debt Crew</span></a>
-<nav><ul>${navEntries(info.liveRunId).map((e) => navItem(e, e.key === active))}</ul></nav>
+<nav><ul>${navEntries(info.liveRunId, info.rangeQuery ?? "", info.unseen ?? 0).map((e) => navItem(e, e.key === active))}</ul></nav>
 <nav class="nav-sub" aria-label="Monitoring"><ul>${navItem(USAGE_NAV, active === "usage")}</ul></nav>
 <div class="side-foot"><div class="repo" title="Target repo">${icon("repo")}<span class="lbl mono">${info.repo ?? "no target repo"}</span></div>
 <div class="status ${on}" data-live="short" title="${state}"><span class="dot"></span><span class="lbl" data-live-text>${alive ? state : "Idle"}</span></div></div></aside>
 <div class="main"><header class="top">${crumbs(parts.crumbs ?? [{ label: parts.title }])}
-<span class="pill ${on}" data-live><span class="dot"></span><span data-live-text>${state}</span></span></header>
+${parts.ranged === true && info.range ? rangeControl(info.range) : ""}<span class="pill ${on}" data-live><span class="dot"></span><span data-live-text>${state}</span></span></header>
 <main class="content" id="main">${parts.body}</main></div></div>
 <script nonce="${nonce}">${new SafeHtml(SHELL_SCRIPT + LIST_SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
 }
