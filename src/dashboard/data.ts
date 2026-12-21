@@ -11,6 +11,7 @@ import {
   getStep,
   listRunActivity,
   listSteps,
+  closedInRun,
   listWorkedItems,
   type AttemptResult,
   type Json,
@@ -335,18 +336,225 @@ export function listRuns(ledger: Ledger): RunRow[] {
 
 export interface RunDetail {
   run: RunRow;
+  /** The items the run worked, then the live items it scouted and never worked; bench copies it did not work are left out. */
   items: (ItemResult & { prUrl: string | null })[];
+  /** Live items the run scouted but never worked (also the tail of `items`). */
+  scouted: ClosedOutItem[];
+  /** Items the run only closed out (attempt 0), never worked. */
+  closedOut: ClosedOutItem[];
+}
+
+export interface ClosedOutItem {
+  id: string;
+  ruleKey: string;
+  file: string;
+  benchOf: string | null;
+}
+
+const asClosedOut = (i: { id: string; ruleKey: string; file: string; benchOf: string | null }): ClosedOutItem => ({ id: i.id, ruleKey: i.ruleKey, file: i.file, benchOf: i.benchOf });
+
+function closedOutItems(ledger: Ledger, runId: string, listed: readonly { id: string }[]): ClosedOutItem[] {
+  const skip = new Set(listed.map((w) => w.id));
+  const byId = new Map(loadSources(ledger).items.map((i) => [i.id, i]));
+  return closedInRun(ledger, runId).flatMap((id) => {
+    const item = byId.get(id);
+    return skip.has(id) || item === undefined ? [] : [{ id, ruleKey: item.ruleKey, file: item.file, benchOf: item.benchOf }];
+  });
 }
 
 export function getRunDetail(ledger: Ledger, runId: string, repo: string | null): RunDetail | null {
   const run = readRuns(ledger, runId)[0];
   if (!run) return null;
-  const items = listItemResults(ledger, { runId });
+  const all = listItemResults(ledger, { runId });
+  const worked = all.filter(isTried);
+  const scouted = all.filter((r) => !isTried(r) && r.benchOf === null);
+  const items = [...worked, ...scouted];
   return {
     run: toRunRow(run, listRunActivity(ledger, runId).get(runId), items),
     items: items.map((r) => ({ ...r, prUrl: r.prNumber === null ? null : prUrl(repo, r.prNumber) })),
+    scouted: scouted.map(asClosedOut),
+    closedOut: closedOutItems(ledger, runId, items),
   };
 }
+
+export interface ItemTiming {
+  /** When the first step of the item's attempts up to its last one in the run started. */
+  startedUtc: string | null;
+  /** When its last attempt in the run was decided (its outcome written); null when not decided. */
+  decidedUtc: string | null;
+}
+
+/** Start and decision times of a run's items (`RunDetail.items`), by item id. */
+export function itemTimings(ledger: Ledger, items: readonly { id: string; attempts: number }[]): Map<string, ItemTiming> {
+  const started = ledger.db.prepare("SELECT MIN(first_started_utc) AS t FROM steps WHERE item_id = ? AND attempt BETWEEN 1 AND ?");
+  const decided = ledger.db.prepare("SELECT created_utc AS t FROM outcomes WHERE item_id = ? AND attempt = ?");
+  const at = (row: unknown): string | null => (row as { t: string | null } | undefined)?.t ?? null;
+  return new Map(
+    items.map((i) => [
+      i.id,
+      { startedUtc: at(started.get(i.id, Math.max(i.attempts, 1))), decidedUtc: i.attempts === 0 ? null : at(decided.get(i.id, i.attempts)) },
+    ]),
+  );
+}
+
+/** Token use and estimated cost of model calls; a missing field counts as 0. */
+export interface UsageTotals {
+  calls: number;
+  inputTokens: number;
+  /** The part of `inputTokens` read from the prompt cache. */
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  /** A local estimate in US dollars, not a bill. */
+  costUsd: number;
+  /** The part of the estimate a subscription covers. */
+  subscriptionCoveredUsd: number;
+}
+
+export const EMPTY_USAGE: Readonly<UsageTotals> = {
+  calls: 0,
+  inputTokens: 0,
+  cachedInputTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  costUsd: 0,
+  subscriptionCoveredUsd: 0,
+};
+
+export function addUsage(a: UsageTotals, b: UsageTotals): UsageTotals {
+  return {
+    calls: a.calls + b.calls,
+    inputTokens: a.inputTokens + b.inputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
+    costUsd: a.costUsd + b.costUsd,
+    subscriptionCoveredUsd: a.subscriptionCoveredUsd + b.subscriptionCoveredUsd,
+  };
+}
+
+/** Input plus output tokens. */
+export const tokensOf = (u: UsageTotals): number => u.inputTokens + u.outputTokens;
+
+/** One fixer launch from a `model_usage` event, with the model and billing of its first priced provider. */
+export interface ModelUsage extends UsageTotals {
+  model: string | null;
+  provider: string | null;
+  billing: string | null;
+}
+
+const MICROS = 1_000_000;
+const num0 = (v: unknown): number => asNum(v) ?? 0;
+
+/**
+ * The usage in a `model_usage` event detail (`turn` and `pricing_status`), read defensively. Billing is the
+ * provider's `billing`, else "subscription" when a subscription covers part of the estimate.
+ */
+export function parseModelUsage(detail: unknown): ModelUsage {
+  const d = asRecord(detail);
+  const turn = asRecord(d.turn);
+  const pricing = asRecord(Array.isArray(d.pricing_status) ? d.pricing_status[0] : undefined);
+  const covered = num0(turn.subscription_covered_usd_micros) / MICROS;
+  return {
+    calls: 1,
+    inputTokens: num0(turn.input_tokens),
+    cachedInputTokens: num0(turn.cached_input_tokens),
+    outputTokens: num0(turn.output_tokens),
+    reasoningTokens: num0(turn.reasoning_output_tokens),
+    costUsd: num0(turn.estimated_usd_micros) / MICROS,
+    subscriptionCoveredUsd: covered,
+    model: asStr(pricing.model),
+    provider: asStr(pricing.provider),
+    billing: asStr(pricing.billing) ?? (covered > 0 ? "subscription" : null),
+  };
+}
+
+const parseJson = (text: string | null): unknown => {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+};
+
+/** Per-item numbers of one run's item list. */
+export interface ItemMetrics {
+  /** From the item's first step start (not before the run started) to its last decision in the run. */
+  timeToFixMs: number | null;
+  /** The fixer's `model_usage` in that run. */
+  usage: UsageTotals;
+  /** Input plus output tokens. */
+  tokens: number;
+  /** Of the final attempt in that run. */
+  linesChanged: number | null;
+}
+
+/** An item in a run, as the item lists show it. */
+export interface MetricsRow {
+  id: string;
+  runId: string;
+  attempts: number;
+  linesChanged: number | null;
+}
+
+/** The key of an item in a run in `itemMetrics`. */
+export const metricsKey = (runId: string, itemId: string): string => `${runId}\n${itemId}`;
+
+interface MetricsEvent {
+  kind: "start" | "decided" | "usage";
+  itemId: string;
+  attempt: number | null;
+  t: string | null;
+  detail: string | null;
+}
+
+const METRICS_SQL = `WITH ids(id) AS (SELECT value FROM json_each(?))
+  SELECT 'start' AS kind, item_id AS itemId, attempt, MIN(first_started_utc) AS t, NULL AS detail FROM steps
+    WHERE item_id IN (SELECT id FROM ids) AND attempt >= 1 GROUP BY item_id, attempt
+  UNION ALL SELECT 'decided', item_id, attempt, created_utc, NULL FROM outcomes
+    WHERE item_id IN (SELECT id FROM ids) AND attempt >= 1
+  UNION ALL SELECT 'usage', item_id, attempt, ts_utc, detail FROM events
+    WHERE type = 'model_usage' AND run_id = ? AND item_id IN (SELECT id FROM ids)`;
+
+function timeToFix(rows: readonly MetricsEvent[], last: number, runStartMs: number): number | null {
+  if (last === 0) return null;
+  const starts = rows.filter((r) => r.kind === "start" && (r.attempt ?? 0) <= last && r.t !== null).map((r) => Date.parse(r.t ?? ""));
+  const decided = rows.find((r) => r.kind === "decided" && r.attempt === last)?.t;
+  const start = Math.max(Math.min(...starts), Number.isNaN(runStartMs) ? -Infinity : runStartMs);
+  const end = decided ? Date.parse(decided) : Number.NaN;
+  return starts.length === 0 || !Number.isFinite(start) || Number.isNaN(end) || end < start ? null : end - start;
+}
+
+function metricsOfRun(ledger: Ledger, runId: string, rows: readonly MetricsRow[], out: Map<string, ItemMetrics>): void {
+  const run = readRuns(ledger, runId)[0];
+  const events = ledger.db.prepare(METRICS_SQL).all(JSON.stringify(rows.map((r) => r.id)), runId) as MetricsEvent[];
+  const byItem = groupBy(events, (e) => e.itemId);
+  const runStartMs = run === undefined ? Number.NaN : Date.parse(run.startedUtc);
+  for (const row of rows) {
+    const mine = byItem.get(row.id) ?? [];
+    const usage = mine.filter((e) => e.kind === "usage").reduce<UsageTotals>((sum, e) => addUsage(sum, parseModelUsage(parseJson(e.detail))), EMPTY_USAGE);
+    out.set(metricsKey(runId, row.id), { timeToFixMs: timeToFix(mine, row.attempts, runStartMs), usage, tokens: tokensOf(usage), linesChanged: row.linesChanged });
+  }
+}
+
+/**
+ * Time to fix, fixer tokens and cost, and lines changed of items in their runs, by `metricsKey`.
+ * One query per run, whatever the number of rows.
+ */
+export function itemMetrics(ledger: Ledger, rows: readonly MetricsRow[]): Map<string, ItemMetrics> {
+  const out = new Map<string, ItemMetrics>();
+  for (const [runId, group] of groupBy(rows, (r) => r.runId)) metricsOfRun(ledger, runId, group, out);
+  return out;
+}
+
+/** Items per run (each run's view, as on its page) of the runs of `kinds`. */
+export function listRunItemResults(ledger: Ledger, kinds: readonly string[]): ItemResult[] {
+  const src = loadSources(ledger);
+  return runResults(src).filter((r) => kinds.includes(r.kind));
+}
+
+export const scopeKinds = (scope: Scope): readonly string[] => SCOPE_KINDS[scope];
 
 export interface NightBar {
   runId: string;
@@ -496,6 +704,8 @@ export function buildNow(ledger: Ledger, nowIso?: string): NowPanel {
 export interface EventFilter {
   runId?: string;
   itemId?: string;
+  /** Leave out item events of attempts below this (closeouts are attempt 0). */
+  minAttempt?: number;
   limit: number;
 }
 
@@ -510,6 +720,10 @@ export function listEvents(ledger: Ledger, filter: EventFilter): EventView[] {
   if (filter.itemId !== undefined) {
     where.push("item_id = ?");
     args.push(filter.itemId);
+  }
+  if (filter.minAttempt !== undefined) {
+    where.push("COALESCE(attempt, ?) >= ?");
+    args.push(filter.minAttempt, filter.minAttempt);
   }
   const sql = `SELECT ${EVENT_COLUMNS} FROM events ${where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`} ORDER BY id DESC LIMIT ?`;
   return (ledger.db.prepare(sql).all(...args, filter.limit) as RawEvent[]).map(toEventView);

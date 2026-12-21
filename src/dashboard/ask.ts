@@ -51,37 +51,83 @@ export function answerHtml(answer: string, citations: Citations, repo: string | 
   return html`${pieces}`;
 }
 
-/** Sends questions to the ask API and shows the conversation; history lives in the page only. */
+/** Questions offered on the empty Ask page; a click puts one in the box. */
+export const SUGGESTIONS: readonly string[] = [
+  "What happened last night?",
+  "Does the repair loop work?",
+  "Which files fail most?",
+  "Why was the last item rejected?",
+];
+
+/**
+ * Sends questions to the ask API and shows the conversation; history lives in the page only.
+ * Enter sends, Shift+Enter adds a line; a skeleton card stands in while the answer is on its way.
+ */
 const ASK_SCRIPT = `
 (() => {
   const form = document.getElementById("ask-form");
   const box = document.getElementById("ask-q");
   const log = document.getElementById("ask-log");
-  const status = document.getElementById("ask-status");
   const send = document.getElementById("ask-send");
-  if (!form || !box || !log || !status || !send) return;
+  const intro = document.getElementById("ask-empty");
+  if (!form || !box || !log || !send) return;
   const history = [];
-  const turn = (cls, build) => {
-    const div = document.createElement("div");
-    div.className = "turn " + cls;
-    build(div);
-    log.append(div);
-    div.scrollIntoView({ block: "end" });
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
   };
-  const line = (parent, cls, text) => {
-    const p = document.createElement("p");
-    p.className = cls;
-    p.textContent = text;
-    parent.append(p);
+  const add = (node) => {
+    log.append(node);
+    node.scrollIntoView({ block: "end" });
+    return node;
   };
-  const call = (c) => c.name + "(" + (Object.keys(c.input).length === 0 ? "" : JSON.stringify(c.input)) + ")";
+  const cite = (row, href, text) => {
+    const a = el("a", "chip", text);
+    a.href = href;
+    row.append(a);
+    return a;
+  };
+  const citations = (answer, c) => {
+    const row = el("div", "cites");
+    for (const r of c.runs) cite(row, "/runs/" + encodeURIComponent(r), r);
+    for (const i of c.items) cite(row, "/items/" + encodeURIComponent(i), i);
+    for (const p of c.prs) {
+      const pr = answer.querySelector('a[href$="/pull/' + p + '"]');
+      if (pr) cite(row, pr.href, "PR #" + p).rel = "noreferrer";
+      else row.append(el("span", "chip", "PR #" + p));
+    }
+    return row;
+  };
+  const skeleton = () => {
+    const card = el("div", "card");
+    card.setAttribute("aria-busy", "true");
+    card.setAttribute("aria-label", "Looking it up");
+    for (const w of ["w80", "w60", "w40"]) card.append(el("span", "skel " + w));
+    return card;
+  };
+  for (const chip of document.querySelectorAll("[data-q]")) {
+    chip.addEventListener("click", () => {
+      box.value = chip.dataset.q;
+      box.focus();
+    });
+  }
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const question = box.value.trim();
     if (question === "" || send.disabled) return;
-    turn("you", (d) => line(d, "question", question));
+    if (intro) intro.hidden = true;
+    add(el("p", "msg-you", question));
+    const wait = add(skeleton());
     send.disabled = true;
-    status.textContent = "Looking it up…";
+    send.textContent = "Asking…";
     try {
       const res = await fetch("${ASK_PATH}", {
         method: "POST",
@@ -90,42 +136,49 @@ const ASK_SCRIPT = `
       });
       const data = await res.json();
       if (!res.ok) {
-        turn("error", (d) => line(d, "", data.error || "The request failed (" + res.status + ")."));
+        add(el("p", "msg-error", data.error || "The request failed (" + res.status + ")."));
         return;
       }
-      turn("crew", (d) => {
-        const answer = document.createElement("div");
-        answer.className = "answer";
-        answer.innerHTML = data.answerHtml;
-        d.append(answer);
-        line(d, "muted small", "Looked at: " + (data.toolCalls.length === 0 ? "nothing" : data.toolCalls.map(call).join(", ")));
-        const u = data.usage;
-        line(d, "muted small", u.inputTokens + " input + " + u.outputTokens + " output tokens, $" + u.costUsd.toFixed(4));
-      });
+      const card = el("div", "card");
+      const answer = el("div", "answer");
+      answer.innerHTML = data.answerHtml;
+      card.append(answer, citations(answer, data.citations));
+      if (data.error) card.append(el("p", "msg-error small", "Stopped early: " + data.error));
+      const u = data.usage;
+      const tools = data.toolCalls.length === 0 ? "nothing" : [...new Set(data.toolCalls.map((c) => c.name))].join(", ");
+      card.append(el("p", "looked", "Looked at " + tools + " · " + u.inputTokens + " input + " + u.outputTokens + " output tokens · $" + u.costUsd.toFixed(4)));
+      add(card);
       history.push({ role: "user", text: question }, { role: "assistant", text: data.answer });
       box.value = "";
     } catch {
-      turn("error", (d) => line(d, "", "The dashboard did not answer."));
+      add(el("p", "msg-error", "The dashboard did not answer."));
     } finally {
+      wait.remove();
       send.disabled = false;
-      status.textContent = "";
+      send.textContent = "Ask";
     }
   });
 })();
 `;
 
-/** The Ask page: the chat when it is on (with the model id), else how to turn it on. */
-export function askPage(model: string | null, prefill: string): PageParts {
+/** Why chat is off when the server was given no reason. */
+export const CHAT_OFF = "chat is off";
+
+/** The Ask page: the chat when it is on (with the model id), else a calm card saying why it is unavailable. */
+export function askPage(model: string | null, prefill: string, unavailable: string = CHAT_OFF): PageParts {
   if (model === null) {
-    const body = html`<h1>Ask the crew</h1><p>Chat is off. Start the dashboard with <code>npm run dashboard -- --chat</code> to turn it on.
-It needs the AWS credentials of the Bedrock model in the environment. It uses <code>models.chat</code> and <code>models.chatPrices</code> from the config file,
-else <code>models.agent</code> and <code>models.prices</code> (with the crew's defaults).</p>`;
-    return { title: "Ask", active: "ask", body };
+    const body = html`<div class="fit f-ask"><div class="ask"><section class="card stack"><h1>Ask the crew</h1><p><strong>Chat unavailable: ${unavailable}</strong></p>
+<p class="muted">Chat is on unless the dashboard is started with <code>--no-chat</code>. It needs the AWS credentials of the Bedrock model in the environment.
+It uses <code>models.chat</code> and <code>models.chatPrices</code> from the config file, else <code>models.agent</code> and <code>models.prices</code> (with the crew's defaults).</p></section></div></div>`;
+    return { title: "Ask", active: "ask", crumbs: [{ label: "Ask the crew" }], body };
   }
-  const body = html`<h1>Ask the crew</h1>
-<p class="muted">Answers come from the ledger only, through read-only lookups by ${model}. Nothing is stored: reloading the page clears the conversation.</p>
-<div id="ask-log" class="chat"></div>
-<form id="ask-form"><textarea id="ask-q" rows="3" maxlength="${MAX_QUESTION_CHARS}" required placeholder="What happened on item …?">${prefill.slice(0, MAX_QUESTION_CHARS)}</textarea>
-<p><button type="submit" id="ask-send">Ask</button> <span id="ask-status" class="muted"></span></p></form>`;
-  return { title: "Ask", active: "ask", body, script: ASK_SCRIPT };
+  const body = html`<div class="fit f-ask"><div class="ask">
+<div class="ask-scroll pscroll" tabindex="0" aria-label="Conversation">
+<div id="ask-empty" class="ask-empty"><h1>Ask the crew</h1><p class="muted">Answers come only from the ledger, through read-only lookups.</p>
+<div class="chips">${SUGGESTIONS.map((q) => html`<button type="button" class="suggest" data-q="${q}">${q}</button>`)}</div></div>
+<div id="ask-log" class="ask-log" aria-live="polite"></div></div>
+<form id="ask-form" class="composer"><label class="sr" for="ask-q">Question</label><textarea id="ask-q" rows="3" maxlength="${MAX_QUESTION_CHARS}" required placeholder="What happened on item …?">${prefill.slice(0, MAX_QUESTION_CHARS)}</textarea>
+<div class="row"><span class="small muted">Enter to send · Shift+Enter for a new line</span><button type="submit" id="ask-send" class="btn primary">Ask</button></div></form>
+<p class="foot-note">Model <span class="mono">${model}</span> · nothing is stored, reloading the page clears the conversation.</p></div></div>`;
+  return { title: "Ask", active: "ask", crumbs: [{ label: "Ask the crew" }], body, script: ASK_SCRIPT };
 }

@@ -17,26 +17,28 @@ export const DEFAULT_PORT = 8787;
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_CONFIG = "debt-crew.config.json";
 export const LOOPBACK_HOSTS: readonly string[] = ["127.0.0.1", "::1", "localhost"];
-export const USAGE = "usage: dashboard [--port <port>] [--host 127.0.0.1|::1|localhost] [--config <file>] [--chat]\n";
+export const USAGE = "usage: dashboard [--port <port>] [--host 127.0.0.1|::1|localhost] [--config <file>] [--no-chat]\n";
 
 export interface DashboardArgs {
   port: number;
   host: string;
   config: string;
   configGiven: boolean;
-  /** True with `--chat`; absent otherwise. */
+  /** True with `--chat`, which changes nothing (chat is on by default); absent otherwise. */
   chat?: boolean;
+  /** True with `--no-chat`: chat is off. Absent otherwise. */
+  noChat?: boolean;
 }
 
 export const isLoopback = (host: string): boolean => LOOPBACK_HOSTS.includes(host.toLowerCase());
 
 /** The parsed flags, or null when they are not valid. */
 export function parseDashboardArgs(argv: readonly string[]): DashboardArgs | null {
-  let values: { port?: string; host?: string; config?: string; chat?: boolean };
+  let values: { port?: string; host?: string; config?: string; chat?: boolean; "no-chat"?: boolean };
   try {
     values = parseArgs({
       args: [...argv],
-      options: { port: { type: "string" }, host: { type: "string" }, config: { type: "string" }, chat: { type: "boolean" } },
+      options: { port: { type: "string" }, host: { type: "string" }, config: { type: "string" }, chat: { type: "boolean" }, "no-chat": { type: "boolean" } },
     }).values;
   } catch {
     return null;
@@ -49,6 +51,7 @@ export function parseDashboardArgs(argv: readonly string[]): DashboardArgs | nul
     config: values.config ?? DEFAULT_CONFIG,
     configGiven: values.config !== undefined,
     ...(values.chat === true ? { chat: true } : {}),
+    ...(values["no-chat"] === true ? { noChat: true } : {}),
   };
 }
 
@@ -76,7 +79,7 @@ export function readChatModels(path: string): ChatModels | string {
     return `cannot read config ${path}: ${e instanceof Error ? e.message : String(e)}`;
   }
   const parsed = chatConfigSchema.safeParse(raw);
-  return parsed.success ? chatModelsOf(parsed.data.models) : `--chat needs in ${path}:\n${formatIssues(parsed.error.issues).join("\n")}`;
+  return parsed.success ? chatModelsOf(parsed.data.models) : `chat needs in ${path}:\n${formatIssues(parsed.error.issues).join("\n")}`;
 }
 
 export const urlOf = (host: string, port: number): string => `http://${host.includes(":") ? `[${host}]` : host}:${port}/`;
@@ -108,15 +111,47 @@ function listen(server: Server, port: number, host: string): Promise<void> {
   });
 }
 
-/** The chat provider and prices from the config file, or what is wrong (never a credential value). */
-function chatProvider(configPath: string, o: DashboardCliOptions): { provider: ModelProvider; prices: Prices } | string {
+/**
+ * Why the Bedrock model cannot be reached from this environment, or null when credentials are present:
+ * a profile, an access key pair, a web identity token file or container credentials. Names only, never values.
+ */
+export function missingAwsCredentials(env: Env): string | null {
+  const has = (k: string): boolean => (env[k] ?? "") !== "";
+  const found =
+    has("AWS_PROFILE") ||
+    (has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY")) ||
+    has("AWS_WEB_IDENTITY_TOKEN_FILE") ||
+    has("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") ||
+    has("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+  return found ? null : "no AWS credentials in the environment (set AWS_PROFILE, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)";
+}
+
+/** Chat on with its provider, off or unavailable with the reason, or a config error the dashboard exits on. */
+export type ChatSetup =
+  | { state: "on"; provider: ModelProvider; prices: Prices }
+  | { state: "off" | "unavailable"; reason: string }
+  | { state: "error"; message: string };
+
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The chat of this start. A missing config file or missing AWS credentials leave chat unavailable; a config
+ * the crew's schema rejects, or a model provider that is not supported, is an error. Never a credential value.
+ */
+export function chatSetup(args: DashboardArgs, configPath: string, o: DashboardCliOptions): ChatSetup {
+  if (args.noChat === true) return { state: "off", reason: "the dashboard was started with --no-chat" };
+  if (!existsSync(configPath)) return { state: "unavailable", reason: `no config file at ${configPath}` };
   const models = readChatModels(configPath);
-  if (typeof models === "string") return models;
+  if (typeof models === "string") return { state: "error", message: models };
+  if (o.makeProvider === undefined && models.agent.startsWith("bedrock:")) {
+    const missing = missingAwsCredentials(o.env);
+    if (missing !== null) return { state: "unavailable", reason: missing };
+  }
   try {
     const provider = (o.makeProvider ?? ((m, env) => createAgentModel({ models: m }, env)))(models, o.env);
-    return { provider, prices: models.prices };
+    return { state: "on", provider, prices: models.prices };
   } catch (e) {
-    return `--chat cannot use model ${models.agent}: ${e instanceof Error ? e.message : String(e)}`;
+    return { state: "error", message: `chat cannot use model ${models.agent}: ${errorText(e)}` };
   }
 }
 
@@ -139,18 +174,15 @@ export async function runDashboardCli(o: DashboardCliOptions): Promise<RunningDa
   const configPath = resolve(o.cwd, args.config);
   const repo = readTargetRepo(configPath);
   if (repo === null && args.configGiven) o.err(`no target.repo in ${configPath}; PR numbers are shown without links\n`);
-  let chatSetup: { provider: ModelProvider; prices: Prices } | null = null;
-  if (args.chat === true) {
-    const setup = chatProvider(configPath, o);
-    if (typeof setup === "string") {
-      o.err(`${setup}\n`);
-      return { exitCode: EXIT_CONFIG };
-    }
-    chatSetup = setup;
+  const setup = chatSetup(args, configPath, o);
+  if (setup.state === "error") {
+    o.err(`${setup.message}\n`);
+    return { exitCode: EXIT_CONFIG };
   }
   const ledger = openReadOnlyLedger(ledgerPath);
-  const chat = chatSetup === null ? null : new CrewChat({ ledger, repo, ...chatSetup, log: (line) => o.out(`${line}\n`) });
-  const server = createDashboardServer({ ledger, repo, chat }, (line) => o.err(`${line}\n`));
+  const chat = setup.state === "on" ? new CrewChat({ ledger, repo, provider: setup.provider, prices: setup.prices, log: (line) => o.out(`${line}\n`) }) : null;
+  const chatUnavailable = setup.state === "on" ? null : setup.reason;
+  const server = createDashboardServer({ ledger, repo, chat, chatUnavailable }, (line) => o.err(`${line}\n`));
   try {
     await listen(server, args.port, args.host);
   } catch (e) {
@@ -162,7 +194,7 @@ export async function runDashboardCli(o: DashboardCliOptions): Promise<RunningDa
   const port = typeof address === "object" && address !== null ? address.port : args.port;
   const url = urlOf(args.host, port);
   o.out(`dashboard on ${url} (read-only ledger ${ledgerPath})\n`);
-  if (chat !== null) o.out(`chat is on with model ${chat.modelId}\n`);
+  o.out(chat === null ? `chat is ${setup.state === "off" ? "off" : "unavailable"}: ${chatUnavailable}\n` : `chat is on with model ${chat.modelId}\n`);
   o.out(`from your machine: ssh -L ${port}:localhost:${port} <vm>, then open http://localhost:${port}/\n`);
   const close = (): Promise<void> =>
     new Promise((done) => {

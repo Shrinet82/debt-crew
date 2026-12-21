@@ -835,14 +835,15 @@ export interface WorkedItem {
 const runParams = (runId: string | undefined): string[] => (runId === undefined ? [] : [runId]);
 
 /**
- * Each (item, run) pair where the run worked the item, by an outcome or an item event; first touched
+ * Each (item, run) pair where the run worked the item (an attempt of 1 or more), by an outcome or an
+ * item event; closeout-only touches (attempt 0) never count; first touched
  * first. Not the scout run: `items.run_id` only says which run found the item.
  */
 export function listWorkedItems(ledger: Ledger, runId?: string): WorkedItem[] {
   return ledger.db
     .prepare(
       `SELECT w.itemId AS itemId, w.runId AS runId FROM (${ITEM_WORK_SQL}) w
-       ${runId === undefined ? "" : "WHERE w.runId = ?"}
+       WHERE w.attempt >= 1 ${runId === undefined ? "" : "AND w.runId = ?"}
        GROUP BY w.itemId, w.runId ORDER BY COALESCE(MIN(w.tsUtc), ''), MIN(w.itemRow)`,
     )
     .all(...runParams(runId)) as WorkedItem[];
