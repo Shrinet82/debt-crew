@@ -10,6 +10,7 @@ export const REPAIRABLE_REASONS: readonly string[] = [
   "NEW_SONAR_ISSUES",
   "GATE_FAILED",
   "TARGET_ISSUE_PRESENT",
+  "SUPPRESSION_ADDED",
 ];
 
 export const FIRST_ATTEMPT = 1;

@@ -47,7 +47,7 @@ afterEach(() => closeLedger(ledger));
 describe("repairable reasons", () => {
   it("are the check failures the fixer caused", () => {
     expect([...REPAIRABLE_REASONS].sort()).toEqual(
-      ["BUILD_FAIL", "GATE_FAILED", "LINT_FAIL", "NEW_SONAR_ISSUES", "TARGET_ISSUE_PRESENT", "TEST_FAIL"],
+      ["BUILD_FAIL", "GATE_FAILED", "LINT_FAIL", "NEW_SONAR_ISSUES", "SUPPRESSION_ADDED", "TARGET_ISSUE_PRESENT", "TEST_FAIL"],
     );
     for (const code of ["TIRION_NO_CHANGE", "WINDOW_END", "TIRION_TIMEOUT", "INFRA_FAIL", "BUDGET_SPENT", "DIFF_TOO_LARGE", "FILE_OUT_OF_SCOPE", null, undefined]) {
       expect(isRepairable(code)).toBe(false);

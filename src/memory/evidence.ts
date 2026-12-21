@@ -23,6 +23,7 @@ export const LESSON_REASONS: readonly string[] = [
   "TARGET_ISSUE_PRESENT",
   "DIFF_TOO_LARGE",
   "FILE_OUT_OF_SCOPE",
+  "SUPPRESSION_ADDED",
 ];
 
 const WORKTREE_PREFIX = /(?:\/[^\s/:'"()]+)*\/worktrees\/[^/\s]+\//g;
@@ -80,6 +81,13 @@ function newIssueLines(steps: readonly StepRow[], fetched: readonly IssueNote[] 
   return [`SonarQube reported ${count ?? "some"} new issues in the changed code.`];
 }
 
+function suppressionLines(steps: readonly StepRow[]): string[] {
+  const raw = stepResult(steps, "local_checks").suppressions;
+  const found = Array.isArray(raw) ? raw.map((e) => asRecord(e)) : [];
+  const lines = found.slice(0, MAX_NEW_ISSUES).map((s) => `${asString(s.file) ?? ""}:${asNumber(s.line) ?? 0} ${asString(s.text) ?? ""}`.trim());
+  return ["Remove the suppression and fix the code instead of silencing the check.", ...lines];
+}
+
 function bodyOf(steps: readonly StepRow[], reasonCode: string, fetched: readonly IssueNote[] | null): string[] {
   switch (reasonCode) {
     case "BUILD_FAIL":
@@ -88,6 +96,8 @@ function bodyOf(steps: readonly StepRow[], reasonCode: string, fetched: readonly
       return errorLines(outputOf(steps, "lint"));
     case "TEST_FAIL":
       return testLines(outputOf(steps, "test"));
+    case "SUPPRESSION_ADDED":
+      return suppressionLines(steps);
     case "NEW_SONAR_ISSUES":
       return newIssueLines(steps, fetched);
     case "GATE_FAILED":

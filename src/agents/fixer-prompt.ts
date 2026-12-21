@@ -88,6 +88,7 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     `- Change at most ${limits.maxFiles} files and ${limits.maxLines} changed lines.`,
     "- Do not run commands.",
     "- Do not commit.",
+    "- Never add or widen `eslint-disable`, `@ts-ignore`, `NOSONAR` or similar suppressions; fix the code.",
     "- Change nothing only if every rewrite would change behaviour, and then say which behaviour.",
     "",
     "## Task",
