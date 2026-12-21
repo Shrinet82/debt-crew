@@ -11,6 +11,7 @@ import {
   getStep,
   listRunActivity,
   listSteps,
+  closedInRun,
   listWorkedItems,
   type AttemptResult,
   type Json,
@@ -336,6 +337,24 @@ export function listRuns(ledger: Ledger): RunRow[] {
 export interface RunDetail {
   run: RunRow;
   items: (ItemResult & { prUrl: string | null })[];
+  /** Items the run only closed out (attempt 0), never worked. */
+  closedOut: ClosedOutItem[];
+}
+
+export interface ClosedOutItem {
+  id: string;
+  ruleKey: string;
+  file: string;
+  benchOf: string | null;
+}
+
+function closedOutItems(ledger: Ledger, runId: string, worked: readonly { id: string }[]): ClosedOutItem[] {
+  const skip = new Set(worked.map((w) => w.id));
+  const byId = new Map(loadSources(ledger).items.map((i) => [i.id, i]));
+  return closedInRun(ledger, runId).flatMap((id) => {
+    const item = byId.get(id);
+    return skip.has(id) || item === undefined ? [] : [{ id, ruleKey: item.ruleKey, file: item.file, benchOf: item.benchOf }];
+  });
 }
 
 export function getRunDetail(ledger: Ledger, runId: string, repo: string | null): RunDetail | null {
@@ -345,6 +364,7 @@ export function getRunDetail(ledger: Ledger, runId: string, repo: string | null)
   return {
     run: toRunRow(run, listRunActivity(ledger, runId).get(runId), items),
     items: items.map((r) => ({ ...r, prUrl: r.prNumber === null ? null : prUrl(repo, r.prNumber) })),
+    closedOut: closedOutItems(ledger, runId, items),
   };
 }
 
@@ -675,6 +695,8 @@ export function buildNow(ledger: Ledger, nowIso?: string): NowPanel {
 export interface EventFilter {
   runId?: string;
   itemId?: string;
+  /** Leave out item events of attempts below this (closeouts are attempt 0). */
+  minAttempt?: number;
   limit: number;
 }
 
@@ -689,6 +711,10 @@ export function listEvents(ledger: Ledger, filter: EventFilter): EventView[] {
   if (filter.itemId !== undefined) {
     where.push("item_id = ?");
     args.push(filter.itemId);
+  }
+  if (filter.minAttempt !== undefined) {
+    where.push("COALESCE(attempt, ?) >= ?");
+    args.push(filter.minAttempt, filter.minAttempt);
   }
   const sql = `SELECT ${EVENT_COLUMNS} FROM events ${where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`} ORDER BY id DESC LIMIT ?`;
   return (ledger.db.prepare(sql).all(...args, filter.limit) as RawEvent[]).map(toEventView);

@@ -124,7 +124,7 @@ function spenders(list: readonly Spender[], query: string): SafeHtml {
     query,
     empty: "No items tried yet.",
     searchLabel: "Search items by id, rule, file, reason or PR",
-    cls: "card grow2",
+    cls: "card grow2 min200",
   });
 }
 
@@ -135,8 +135,9 @@ export function usagePage(u: Usage, query = ""): PageParts {
     "usage",
     html`${pageHead(html`<h1>Agents and usage</h1>`, meta, segmented("/usage", u.scope))}
 ${kpis(u)}
-<div class="row2 grow">${panel("Per agent", table(AGENT_COLUMNS, u.agents))}${panel("Tokens per run", tokensChart(u.runs), TOKEN_LEGEND)}</div>
-<div class="row3 grow">${panel("Cost per kept fix", costChart(u.runs), legend([["solid", "estimated cost ÷ kept fixes"]]))}${panel("Tokens per attempt", attemptsPlot(u.attempts))}${panel(
+${panel("Per agent", table(AGENT_COLUMNS, u.agents), "", "card grow min200")}
+<div class="row2 grow min200">${panel("Tokens per run", tokensChart(u.runs), TOKEN_LEGEND)}${panel("Tokens per attempt", attemptsPlot(u.attempts))}</div>
+<div class="row2 grow min200">${panel("Cost per kept fix", costChart(u.runs), legend([["solid", "estimated cost ÷ kept fixes"]]))}${panel(
       "Fixer budget per run",
       budgetChart(u.runs),
       legend([

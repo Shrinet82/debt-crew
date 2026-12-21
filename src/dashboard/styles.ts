@@ -127,7 +127,7 @@ svg .kept,svg .solid{fill:var(--primary)}
 svg .rejected,svg .pale{fill:var(--pale);stroke:var(--edge);stroke-width:1px;vector-effect:non-scaling-stroke}
 svg .repaired,svg .striped{fill:url(#stripes)}svg .muted{fill:var(--muted)}
 .hbars{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-.hbars li{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) 64px;align-items:center;gap:12px;min-height:24px;font-size:13px}
+.hbars li{display:grid;grid-template-columns:minmax(min(20ch,60%),3fr) minmax(0,2fr) 64px;align-items:center;gap:12px;min-height:24px;font-size:13px}
 .hbars .l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hbars .n{text-align:right;font-size:12px;color:var(--muted)}
 .stacked{display:inline-flex;align-items:center;gap:8px}.stacked .n{font-size:12px;color:var(--muted)}
 svg.ival{display:block;width:100%;height:14px}.cellbar svg.ival{height:10px}
@@ -207,9 +207,12 @@ const FIT = `
 ${FIT_MEDIA}{
 .shell{height:100dvh;overflow:hidden}
 .main{height:100dvh;min-height:0}
-.content{flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.content{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column}
 .fit{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:20px}
 .fit>*{flex:none;min-height:0}.fit>.grow{flex:1 1 0}.fit>.grow2{flex:1.5 1 0}
+.fit>.min200{min-height:200px}.fit>.min220{min-height:220px}.fit>.min240{min-height:240px}
+.closed-out>summary{cursor:pointer;font-weight:600}
+.row2 .dotplot li{grid-template-columns:72px minmax(0,1fr) 112px}
 .fit .card{position:relative;display:flex;flex-direction:column;min-height:0}
 .fit .card>.card-head{flex:none}
 .card>.pscroll{flex:1 1 auto;min-height:0;overflow:auto}

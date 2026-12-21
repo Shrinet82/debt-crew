@@ -120,7 +120,7 @@ const livePage = (ctx: DashboardContext, d: RunDetail, query: string): PageParts
   runPage(d, {
     now: buildNow(ctx.ledger),
     timings: itemTimings(ctx.ledger, d.items),
-    events: listEvents(ctx.ledger, { runId: d.run.runId, limit: LIVE_EVENTS }),
+    events: listEvents(ctx.ledger, { runId: d.run.runId, minAttempt: 1, limit: LIVE_EVENTS }),
     latestItemId: navTargets(ctx.ledger).latestItemId,
     metrics: itemMetrics(ctx.ledger, d.items),
     query,

@@ -1,4 +1,5 @@
 import type {
+  ClosedOutItem,
   AttemptView,
   BenchEntry,
   EventView,
@@ -295,7 +296,7 @@ export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras:
     "No rejections.",
   );
   const files = hbars(
-    touch.files.slice(0, TOP_FILES).map((f) => ({ label: pathText(f.key, 36), segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
+    touch.files.slice(0, TOP_FILES).map((f) => ({ label: pathText(f.key, 48), segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
     "Nothing touched yet.",
   );
   const summary = night === null ? "" : html`<p class="summary">${link(runHref(night.detail.run.runId), nightLine(night.detail.run, going))}</p>`;
@@ -308,13 +309,13 @@ export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras:
     query: extras.query ?? "",
     empty: "No fixes kept yet.",
     searchLabel: "Search kept fixes by item, rule, file or PR",
-    cls: "card grow2",
+    cls: "card grow2 min240",
   });
   const body = fit(
     "overview",
     html`${pageHead(html`<h1>Overview</h1>`, html`${summary}${scopeLine(o)}`, segmented("/", o.scope))}
 ${lead}
-<div class="row3 grow">${panel("Why fixes were rejected", reasons)}${panel("Most touched files", files, KEPT_REJECTED)}${experiments(extras.bench)}</div>
+<div class="row3 grow min220">${panel("Why fixes were rejected", reasons)}${panel("Most touched files", files, KEPT_REJECTED)}${experiments(extras.bench)}</div>
 ${kept}`,
   );
   return { title: "Overview", active: "overview", body };
@@ -413,6 +414,18 @@ function itemsPanel(d: RunDetail, extras: RunExtras): SafeHtml {
   });
 }
 
+const CLOSED_OUT_COLUMNS: Column<ClosedOutItem>[] = [
+  col("item", (i) => idLink(itemHref(i.id), i.id), (i) => i.id),
+  col("rule", (i) => html`<code>${i.ruleKey}</code>`, (i) => i.ruleKey),
+  col("file", (i) => pathText(i.file), (i) => i.file),
+];
+
+/** Items the run only closed out, collapsed by default; empty when there are none. */
+function closedOutPanel(items: readonly ClosedOutItem[]): SafeHtml | "" {
+  if (items.length === 0) return "";
+  return html`<details class="card closed-out" id="closed-out"><summary>Closed out in this run (${items.length})</summary>${table(CLOSED_OUT_COLUMNS, items, "None.")}</details>`;
+}
+
 export function runPage(d: RunDetail, extras: RunExtras = { now: null, timings: new Map(), events: [], latestItemId: null }): PageParts {
   const r = d.run;
   const going = extras.now?.run?.runId === r.runId;
@@ -424,7 +437,8 @@ export function runPage(d: RunDetail, extras: RunExtras = { now: null, timings: 
     "run",
     html`${pageHead(html`<h1 class="mono">${r.runId}</h1>`, meta, html`${latest}${askButton(`What happened in run ${r.runId}?`)}`)}
 ${going && extras.now !== null ? nowCard(extras.now) : ""}
-<div class="duo grow">${itemsPanel(d, extras)}${panel("Recent events", eventFeed(extras.events, { runId: r.runId }))}</div>`,
+<div class="duo grow">${itemsPanel(d, extras)}${panel("Recent events", eventFeed(extras.events, { runId: r.runId }))}</div>
+	${closedOutPanel(d.closedOut)}`,
   );
   return { title: `Run ${r.runId}`, active: "run", runId: r.runId, crumbs: [{ label: "Runs", href: "/runs" }, { label: r.runId }], body };
 }
