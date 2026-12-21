@@ -11,6 +11,8 @@
   },
   "scripts": {
     "build": "tsc && cp src/ledger/schema.sql dist/ledger/schema.sql",
+    "setup": "npm run build && node dist/cli/debt-crew.js setup",
+    "doctor": "node dist/cli/debt-crew.js doctor",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --coverage",

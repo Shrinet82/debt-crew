@@ -261,7 +261,7 @@ describe("systemd and finish", () => {
     expect(text()).toContain("ssh -L 8787:localhost:8787 box");
     expect(text()).toContain("http://localhost:8787");
     expect(text()).toContain("Next night window starts: 2026-01-02 23:30 IST");
-    expect(text()).toContain("npx debt-crew doctor");
+    expect(text()).toContain("npm run doctor");
     expect(finishLines("h", new Date(0)).join("\n")).toContain("ssh -L 8787:localhost:8787 h");
   });
 });

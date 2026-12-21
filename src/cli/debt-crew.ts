@@ -13,7 +13,7 @@ import { readLastRun } from "../setup/ledger.js";
 import { runCli, type CliDeps } from "../setup/cli.js";
 import type { Exec } from "../setup/checks.js";
 import { createPrompter } from "../setup/prompts.js";
-import type { LiveDeps, LiveFetch } from "../setup/secrets.js";
+import { parseProfileRegion, type LiveDeps, type LiveFetch } from "../setup/secrets.js";
 
 const repoRoot = resolve(import.meta.dirname, "..", "..");
 const home = homedir();
@@ -153,6 +153,13 @@ const deps: CliDeps = {
     envPath: join(repoRoot, ".env"),
     gitignorePath: join(repoRoot, ".gitignore"),
     now: () => new Date(),
+    profileRegion: async (profile) => {
+      try {
+        return parseProfileRegion(await readFile(join(home, ".aws", "config"), "utf8"), profile);
+      } catch {
+        return undefined;
+      }
+    },
     steps,
   },
   exec,

@@ -94,7 +94,7 @@ export function finishLines(host: string, nextStart: Date): string[] {
     `  then visit http://localhost:${DASHBOARD_PORT}`,
     "",
     "Check everything again at any time:",
-    "  npx debt-crew doctor",
+    "  npm run doctor",
   ];
 }
 

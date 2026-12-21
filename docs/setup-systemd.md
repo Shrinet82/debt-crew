@@ -1,8 +1,8 @@
 # Running the crew under systemd
 
-`npx debt-crew setup` does all of this for you (step 7 installs and enables the
+`npm run setup` does all of this for you (step 7 installs and enables the
 night timer, the report timer and the dashboard service). Run
-`npx debt-crew doctor` to check the result. The manual steps below are the
+`npm run doctor` to check the result. The manual steps below are the
 fallback.
 
 ## Install the user units

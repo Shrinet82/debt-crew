@@ -41,11 +41,34 @@ async function secretWithKeep(p: Prompter, label: string, current: string | unde
   return typed === "" ? (current ?? "") : typed;
 }
 
+export const DEFAULT_AWS_REGION = "us-east-1";
+
+/** The region of a profile in the text of an AWS config file. */
+export function parseProfileRegion(text: string, profile: string): string | undefined {
+  const wanted = profile === "default" ? "default" : `profile ${profile}`;
+  let inside = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const section = /^\[\s*(.*?)\s*\]$/.exec(line);
+    if (section) {
+      inside = (section[1] ?? "").replace(/\s+/g, " ") === wanted;
+      continue;
+    }
+    if (!inside) continue;
+    const m = /^region\s*=\s*(\S+)/.exec(line);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+export type ProfileRegion = (profile: string) => Promise<string | undefined>;
+
 /** Step 3, collection: hidden input, Enter keeps an existing value. */
 export async function collectSecrets(
   p: Prompter,
   existing: EnvValues,
   say: (text: string) => void,
+  profileRegion?: ProfileRegion,
 ): Promise<EnvValues> {
   const out: EnvValues = {};
   const set = (k: string, v: string): void => {
@@ -56,11 +79,15 @@ export async function collectSecrets(
   const profile = await p.ask("AWS profile name (blank to enter access keys)", existing.AWS_PROFILE);
   if (profile !== "") {
     set("AWS_PROFILE", profile);
+    if (profileRegion) {
+      const found = await profileRegion(profile);
+      set("AWS_REGION", await p.ask("AWS region", existing.AWS_REGION ?? found ?? DEFAULT_AWS_REGION));
+    }
   } else {
     say("  Enter the AWS access keys instead.");
     set("AWS_ACCESS_KEY_ID", await secretWithKeep(p, "AWS access key id", existing.AWS_ACCESS_KEY_ID));
     set("AWS_SECRET_ACCESS_KEY", await secretWithKeep(p, "AWS secret access key", existing.AWS_SECRET_ACCESS_KEY));
-    set("AWS_REGION", await p.ask("AWS region", existing.AWS_REGION));
+    set("AWS_REGION", await p.ask("AWS region", existing.AWS_REGION ?? DEFAULT_AWS_REGION));
   }
   set("DISCORD_WEBHOOK_URL", await secretWithKeep(p, "Discord webhook URL, optional", existing.DISCORD_WEBHOOK_URL));
   return out;

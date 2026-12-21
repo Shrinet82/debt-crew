@@ -21,7 +21,9 @@ import {
 } from "./questions.js";
 import {
   collectSecrets,
+  DEFAULT_AWS_REGION,
   liveFailed,
+  type ProfileRegion,
   parseEnv,
   redactAll,
   validateLive,
@@ -44,6 +46,7 @@ export interface SetupFlags {
   mention?: string;
   noSystemd?: boolean;
   skipDryRun?: boolean;
+  awsRegion?: string;
 }
 
 export interface WizardDeps {
@@ -57,6 +60,7 @@ export interface WizardDeps {
   envPath: string;
   gitignorePath: string;
   now: () => Date;
+  profileRegion?: ProfileRegion;
   steps?: StepsDeps;
 }
 
@@ -156,7 +160,11 @@ export function answersFromFlags(
 }
 
 /** Secrets for `--yes`: the environment first, then the saved `.env`. */
-export function secretsFromEnv(env: Record<string, string | undefined>, saved: EnvValues): {
+export function secretsFromEnv(
+  env: Record<string, string | undefined>,
+  saved: EnvValues,
+  region: { flag?: string; profile?: string } = {},
+): {
   values: EnvValues;
   missing: string[];
 } {
@@ -173,6 +181,7 @@ export function secretsFromEnv(env: Record<string, string | undefined>, saved: E
     const v = env[k] || saved[k];
     if (v) values[k] = v;
   }
+  values.AWS_REGION ??= region.flag || region.profile || DEFAULT_AWS_REGION;
   const missing = ["GITHUB_TOKEN", "SONAR_TOKEN"].filter((k) => !values[k]);
   const keys = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"];
   if (!values.AWS_PROFILE && !keys.every((k) => values[k])) {
@@ -221,9 +230,11 @@ export async function runWizard(deps: WizardDeps, io: WizardIo, flags: SetupFlag
     secretsSeen = saved;
     let values: EnvValues;
     if (prompter) {
-      values = await collectSecrets(prompter, saved, out.text);
+      values = await collectSecrets(prompter, saved, out.text, deps.profileRegion);
     } else {
-      const s = secretsFromEnv(io.env, saved);
+      const profile = io.env.AWS_PROFILE || saved.AWS_PROFILE;
+      const fromProfile = profile && deps.profileRegion ? await deps.profileRegion(profile) : undefined;
+      const s = secretsFromEnv(io.env, saved, { flag: flags.awsRegion, profile: fromProfile });
       if (s.missing.length > 0) return reportMissing(out, s.missing);
       values = s.values;
     }
@@ -314,7 +325,7 @@ export function makeLiveValidator(
           label: "live checks",
           status: "fail",
           detail: "skipped: the config is missing or invalid",
-          hint: "run: npx debt-crew setup",
+          hint: "run: npm run setup",
           required: true,
         },
       ];

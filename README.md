@@ -7,8 +7,9 @@ Status: under construction during the Night Shift hackathon
 ## Quick start
 
     git clone https://github.com/<you>/debt-crew.git ~/debt-crew
-    cd ~/debt-crew && npm ci
-    npx debt-crew setup
+    cd ~/debt-crew
+    npm ci
+    npm run setup
 
 | Step | What setup does |
 | --- | --- |
@@ -19,4 +20,4 @@ Status: under construction during the Night Shift hackathon
 | 5. Prepare | Builds the crew if needed, then clones the target and installs its dependencies. |
 | 6. Dry run | Runs a short fake run and reports how many items it handled. |
 | 7. systemd | Installs and enables the night timer, report timer and dashboard service. |
-| 8. Finish | Prints the next window, the dashboard tunnel command and `npx debt-crew doctor`. |
+| 8. Finish | Prints the next window, the dashboard tunnel command and `npm run doctor`. |

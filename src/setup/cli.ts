@@ -27,9 +27,12 @@ Options:
 Setup without questions (setup --yes):
   --repo <owner/name>  --sonar-org <org>  --sonar-project <key>  --window HH:MM-HH:MM
   --runs <n>  --tirion-model <name>  --tirion-profile <name>  --crew-repo <owner/name>
-  --mention <login>  --no-systemd  --skip-dry-run
+  --mention <login>  --aws-region <region>  --no-systemd  --skip-dry-run
   Secrets come from the environment: GITHUB_TOKEN, SONAR_TOKEN, AWS_PROFILE (or the AWS key set),
+  AWS_REGION (else --aws-region, else the profile's region, else us-east-1),
   and optionally DISCORD_WEBHOOK_URL.
+
+From a clone: npm run setup -- --yes --repo owner/name ...   and   npm run doctor
 `;
 
 export interface ParsedArgs extends SetupFlags {
@@ -49,6 +52,7 @@ const VALUE_FLAGS: Record<string, keyof SetupFlags> = {
   "--tirion-profile": "tirionProfile",
   "--crew-repo": "crewRepo",
   "--mention": "mention",
+  "--aws-region": "awsRegion",
 };
 
 const SWITCH_FLAGS: Record<string, "yes" | "noSystemd" | "skipDryRun" | "live"> = {

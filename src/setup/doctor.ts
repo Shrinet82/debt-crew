@@ -68,7 +68,7 @@ export function checkEnvKeys(present: readonly string[]): CheckResult[] {
       label: k,
       status: has(k) ? "ok" : "fail",
       detail: has(k) ? "present" : "missing",
-      hint: has(k) ? undefined : `add ${k}=... to .env, or run: npx debt-crew setup`,
+      hint: has(k) ? undefined : `add ${k}=... to .env, or run: npm run setup`,
       required: true,
     });
   }
@@ -87,6 +87,14 @@ export function checkEnvKeys(present: readonly string[]): CheckResult[] {
       : `missing AWS_PROFILE, or ${missingKeys.join(", ")}`,
     hint: awsOk ? undefined : "set AWS_PROFILE, or all of AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION",
     required: true,
+  });
+  results.push({
+    id: "env:AWS_REGION",
+    label: "AWS_REGION",
+    status: has("AWS_REGION") ? "ok" : "warn",
+    detail: has("AWS_REGION") ? "present" : "not set",
+    hint: has("AWS_REGION") ? undefined : "add AWS_REGION=... to .env, or run: npm run setup",
+    required: false,
   });
   for (const k of OPTIONAL_ENV_KEYS) {
     results.push({
@@ -111,7 +119,7 @@ export async function checkConfig(deps: Pick<DoctorDeps, "readFile" | "configPat
       ...base,
       status: "fail",
       detail: `cannot read ${deps.configPath}`,
-      hint: "run: npx debt-crew setup",
+      hint: "run: npm run setup",
     };
   }
   const parsed = configSchema.safeParse(raw);
@@ -120,7 +128,7 @@ export async function checkConfig(deps: Pick<DoctorDeps, "readFile" | "configPat
     ...base,
     status: "fail",
     detail: formatIssues(parsed.error.issues).join("; "),
-    hint: "fix the listed fields, or run: npx debt-crew setup",
+    hint: "fix the listed fields, or run: npm run setup",
   };
 }
 
@@ -214,7 +222,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       label: ".env",
       status: "fail",
       detail: `cannot read ${deps.envPath}`,
-      hint: "run: npx debt-crew setup",
+      hint: "run: npm run setup",
       required: true,
     });
   }
