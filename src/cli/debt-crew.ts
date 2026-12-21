@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { mkdir, access, readFile, writeFile, chmod, statfs, constants } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, access, readFile, writeFile, chmod, statfs, constants, readdir, stat, copyFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { expandHome } from "../config.js";
+import { closeLedger, closedInRun, createRun, openLedger } from "../ledger/db.js";
+import { prepare } from "../crew/prepare.js";
+import type { CrewEnv } from "../crew/env.js";
+import type { StepsDeps } from "../setup/finish.js";
 import { join, resolve } from "node:path";
 import { createAgentModel } from "../models.js";
 import { readLastRun } from "../setup/ledger.js";
@@ -14,9 +19,15 @@ const repoRoot = resolve(import.meta.dirname, "..", "..");
 const home = homedir();
 const workDir = join(home, ".debt-crew-work");
 
-const exec: Exec = (command, args) =>
+const exec: Exec = (command, args, options) =>
   new Promise((done, fail) => {
-    execFile(command, args, { timeout: 15_000 }, (error, stdout, stderr) => {
+    const opts = {
+      timeout: options?.timeoutMs ?? 15_000,
+      cwd: options?.cwd,
+      env: options?.env as NodeJS.ProcessEnv | undefined,
+      maxBuffer: 16 * 1024 * 1024,
+    };
+    execFile(command, args, opts, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === "ENOENT") {
         fail(error);
         return;
@@ -26,6 +37,21 @@ const exec: Exec = (command, args) =>
     });
   });
 
+async function newestMtime(dir: string): Promise<number | undefined> {
+  let newest: number | undefined;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  for (const e of entries) {
+    const path = join(dir, e.name);
+    const t = e.isDirectory() ? await newestMtime(path) : (await stat(path)).mtimeMs;
+    if (t !== undefined && (newest === undefined || t > newest)) newest = t;
+  }
+  return newest;
+}
 async function minNode(): Promise<string> {
   const pkg = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8")) as {
     engines?: { node?: string };
@@ -67,6 +93,54 @@ const fsWrite = {
   },
 };
 
+const demoDir = join(repoRoot, ".nightshift", "demo");
+const steps: StepsDeps = {
+  exec,
+  platform: process.platform,
+  hostname: hostname(),
+  nodeBin: process.execPath,
+  expectedRoot: join(home, "debt-crew"),
+  fs: {
+    newestMtimeMs: newestMtime,
+    installUnitFiles: async () => {
+      const dest = join(home, ".config", "systemd", "user");
+      await mkdir(dest, { recursive: true });
+      for (const name of await readdir(join(repoRoot, "systemd"))) {
+        if (name.endsWith(".service") || name.endsWith(".timer")) {
+          await copyFile(join(repoRoot, "systemd", name), join(dest, name));
+        }
+      }
+      return dest;
+    },
+  },
+  prepare: async (config, token) => {
+    await mkdir(demoDir, { recursive: true });
+    const ledger = openLedger(join(demoDir, "ledger.sqlite"));
+    try {
+      const runId = `demo-setup-prepare-${Date.now()}`;
+      createRun(ledger, runId, "demo");
+      const crew = {
+        config: { ...config, workDir: expandHome(config.workDir, home) },
+        repoRoot,
+        dataDir: demoDir,
+        workDir: expandHome(config.workDir, home),
+        processEnv: { ...process.env, GITHUB_TOKEN: token },
+      } as unknown as CrewEnv;
+      return await prepare(ledger, crew, runId);
+    } finally {
+      closeLedger(ledger);
+    }
+  },
+  countHandled: async (runId) => {
+    const ledger = openLedger(join(demoDir, "ledger.sqlite"));
+    try {
+      return closedInRun(ledger, runId).length;
+    } finally {
+      closeLedger(ledger);
+    }
+  },
+};
+
 const deps: CliDeps = {
   wizard: {
     exec,
@@ -79,6 +153,7 @@ const deps: CliDeps = {
     envPath: join(repoRoot, ".env"),
     gitignorePath: join(repoRoot, ".gitignore"),
     now: () => new Date(),
+    steps,
   },
   exec,
   env: process.env,

@@ -17,7 +17,7 @@ export const EXIT_USAGE = 64;
 export const HELP_TEXT = `Usage: debt-crew <command> [options]
 
 Commands:
-  setup     check this machine, ask questions, validate secrets, write the files (more steps coming)
+  setup     check this machine, ask questions, validate secrets, write the files, prepare, dry run, systemd
   doctor    re-run every check; --json for machine output, --live to validate secrets online
   help      show this text
 

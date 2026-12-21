@@ -1,6 +1,7 @@
 import { EXIT_CONFIG, configSchema, type FileConfig } from "../config.js";
 import { printChecks, type CheckResult, type Exec } from "./checks.js";
 import type { LiveContext } from "./doctor.js";
+import { runSteps, type StepsDeps } from "./finish.js";
 import type { Output } from "./output.js";
 import type { Prompter } from "./prompts.js";
 import {
@@ -56,6 +57,7 @@ export interface WizardDeps {
   envPath: string;
   gitignorePath: string;
   now: () => Date;
+  steps?: StepsDeps;
 }
 
 export interface WizardIo {
@@ -274,8 +276,22 @@ export async function runWizard(deps: WizardDeps, io: WizardIo, flags: SetupFlag
     else out.line("warn", "config left as it was");
     if (written.backup) out.line("ok", `previous .env saved as ${written.backup}`);
     out.line("ok", `.env written to ${deps.envPath} (mode 0600)`);
-    out.text("\nsteps 5 to 8 not built yet");
-    return 0;
+    if (!deps.steps) {
+      out.text("\nsteps 5 to 8 not built yet");
+      return 0;
+    }
+    return await runSteps(deps.steps, {
+      out,
+      prompter,
+      env: io.env,
+      repoRoot: deps.repoRoot,
+      configPath: deps.configPath,
+      config: config.config,
+      values,
+      skipDryRun: flags.skipDryRun === true,
+      noSystemd: flags.noSystemd === true,
+      now: deps.now(),
+    });
   } catch (e) {
     out.line("fail", redactAll(e instanceof Error ? e.message : String(e), secretsSeen), "run setup again");
     return 1;

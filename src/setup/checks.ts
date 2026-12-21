@@ -6,7 +6,13 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (command: string, args: string[]) => Promise<ExecResult>;
+export interface ExecOptions {
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+export type Exec = (command: string, args: string[], options?: ExecOptions) => Promise<ExecResult>;
 
 export interface MachineFs {
   ensureWritable: (dir: string) => Promise<void>;
@@ -64,14 +70,20 @@ function firstLine(text: string): string {
   return text.split("\n")[0]?.trim() ?? "";
 }
 
+/** The bare version in an engines range such as ">=22.18". */
+export function minVersionOf(range: string): string {
+  return range.replace(/^[^\d]*/, "").trim();
+}
+
 export function checkNode(nodeVersion: string, minNode: string): CheckResult {
   const ok = versionAtLeast(nodeVersion, minNode);
+  const min = minVersionOf(minNode);
   return {
     id: "node",
     label: "Node",
     status: ok ? "ok" : "fail",
-    detail: ok ? nodeVersion : `${nodeVersion} (need >= ${minNode})`,
-    hint: ok ? undefined : `install Node ${minNode} or newer (see .nvmrc)`,
+    detail: ok ? nodeVersion : `${nodeVersion} (need ${min} or newer)`,
+    hint: ok ? undefined : `install Node ${min} or newer (see .nvmrc)`,
     required: true,
   };
 }

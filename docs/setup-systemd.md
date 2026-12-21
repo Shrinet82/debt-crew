@@ -1,5 +1,10 @@
 # Running the crew under systemd
 
+`npx debt-crew setup` does all of this for you (step 7 installs and enables the
+night timer, the report timer and the dashboard service). Run
+`npx debt-crew doctor` to check the result. The manual steps below are the
+fallback.
+
 ## Install the user units
 
     scripts/install-units.sh
@@ -11,7 +16,10 @@ commands. No sudo is needed. Enable the night timer with:
     systemctl --user enable --now debt-crew-night.timer
 
 The report units are installed too, but enable
-`debt-crew-report.timer` only once `dist/report-cli.js` exists.
+`debt-crew-report.timer` only once `dist/report-cli.js` exists. The dashboard
+unit runs on port 8787; enable it with:
+
+    systemctl --user enable --now debt-crew-dashboard.service
 
 Build first (`npm run build`): the units run `dist/night.js`.
 
