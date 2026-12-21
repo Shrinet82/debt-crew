@@ -80,10 +80,22 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return parsed;
 }
 
+async function readConfigTirionBin(deps: Pick<CliDeps, "readFile" | "configPath">): Promise<string | undefined> {
+  try {
+    const raw = JSON.parse(await deps.readFile(deps.configPath)) as { tirion?: { bin?: unknown } };
+    const bin = raw?.tirion?.bin;
+    return typeof bin === "string" && bin.length > 0 ? bin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runCli(argv: readonly string[], io: CliIo, deps: CliDeps): Promise<number> {
   const args = parseArgs(argv);
   const out = createOutput({ write: io.out, isTTY: io.isTTY, env: io.env });
   let withBin: CliDeps = args.tirionBin ? { ...deps, tirionBin: args.tirionBin } : deps;
+  const configTirionBin = await readConfigTirionBin(deps);
+  if (configTirionBin) withBin = { ...withBin, configTirionBin };
   if (args.live && deps.wizard) {
     withBin = { ...withBin, liveValidate: makeLiveValidator(deps.wizard) };
   }
