@@ -16,7 +16,7 @@
  * - `GET /api/touch[?bench=1]`: `TouchPoints`. Tried, kept, rejected and lines changed per file,
  *   directory and Sonar rule.
  * - `GET /api/usage[?bench=1]`: `Usage` from `./usage.ts`. Token use and estimated cost per agent (fixer,
- *   dispatcher, reporter, lessons distiller; chat is not recorded), per run with the fixer budget, per
+ *   dispatcher, reporter, lessons distiller, and the chat from its usage log, all time), per run with the fixer budget, per
  *   attempt and per item, with total tokens, cost per kept fix, tokens per attempt and the cache share.
  *
  * Pages take `?q=` to open a list filtered by that search.
@@ -36,6 +36,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { parseChatInput, type ChatInput, type CrewChat } from "../agents/crew-chat.js";
 import type { Ledger } from "../ledger/db.js";
+import { readChatUsage, type ChatTotals } from "./chat-usage.js";
 import { answerHtml, ASK_PATH, askPage, CHAT_OFF, isJsonContentType, isOwnOrigin, MAX_ASK_BODY, readBody } from "./ask.js";
 import {
   buildNow,
@@ -68,7 +69,11 @@ export interface DashboardContext {
   chat?: CrewChat | null;
   /** Why chat is unavailable (never a credential value), shown on the Ask page and in 503 answers. */
   chatUnavailable?: string | null;
+  /** The data directory; the chat usage log in it feeds the Usage page and `get_usage`. */
+  dataDir?: string | null;
 }
+
+const chatTotals = (c: DashboardContext): ChatTotals | null => (c.dataDir ? readChatUsage(c.dataDir) : null);
 
 /** The longest search a page takes from `?q=`. */
 const MAX_QUERY = 200;
@@ -100,7 +105,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   {
     path: "/api/usage",
     doc: "Token use and estimated cost per agent, run, attempt and item; ?bench=1 includes bench runs.",
-    get: (c, q) => buildUsage(c.ledger, c.repo, scopeOf(q)),
+    get: (c, q) => buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c)),
   },
 ];
 
@@ -144,7 +149,7 @@ const PAGE_ROUTES: readonly PageRoute[] = [
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
   { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q)), queryOf(q)) },
-  { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q)), queryOf(q)) },
+  { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c)), queryOf(q)) },
   { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "", c.chatUnavailable ?? CHAT_OFF) },
 ];
 

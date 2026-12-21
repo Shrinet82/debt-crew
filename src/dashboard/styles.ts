@@ -175,7 +175,9 @@ const ASK = `
 .suggest:hover{background:var(--surface)}
 .ask-log{display:flex;flex-direction:column;gap:16px}
 .msg-you{align-self:flex-end;max-width:80%;background:var(--surface);border-radius:16px;padding:6px 14px;white-space:pre-wrap}
-.answer{white-space:pre-wrap}.cites{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.cites:empty{display:none}
+.answer p,.answer ul,.answer ol,.answer pre{margin:0 0 8px}.answer ul,.answer ol{padding-left:22px}.answer pre.code{white-space:pre}.answer .diff{padding:8px 0}
+.diff .ln{display:inline-block;min-width:4ch;margin-right:10px;text-align:right;color:var(--muted);user-select:none}
+.cites{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.cites:empty{display:none}
 .looked{font-size:12px;color:var(--muted);margin-top:12px}.msg-error{color:var(--fail)}
 .composer{border:1px solid var(--border);border-radius:8px;background:var(--bg);box-shadow:var(--shadow);padding:8px}
 .composer:focus-within{outline:2px solid var(--primary);outline-offset:2px}

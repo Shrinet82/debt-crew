@@ -1,5 +1,6 @@
 import { attemptResultsByItem, listSetItems, type Ledger } from "../ledger/db.js";
 import { KEEP } from "../reasons.js";
+import type { ChatTotals } from "./chat-usage.js";
 import {
   addUsage,
   EMPTY_USAGE,
@@ -82,6 +83,8 @@ export interface UsageSummary {
 export interface Usage {
   scope: Scope;
   summary: UsageSummary;
+  /** The chat's own totals, all time (never part of the summary); null when the chat usage log is not available. */
+  chat: ChatTotals | null;
   agents: AgentUsage[];
   /** Oldest first. */
   runs: RunUsage[];
@@ -110,7 +113,7 @@ const AGENTS: readonly { agent: AgentName; label: string }[] = [
   { agent: "chat", label: "Chat" },
 ];
 
-const CHAT_NOTE = "not recorded: the chat runs read-only and is not in the ledger";
+const CHAT_NOTE = "not recorded: the chat usage log is not available";
 
 interface UsageEvent {
   runId: string;
@@ -174,12 +177,17 @@ function readEvents(ledger: Ledger, kinds: readonly string[]): UsageEvent[] {
 
 const unique = (values: readonly (string | null)[]): string[] => [...new Set(values.filter((v): v is string => v !== null))];
 
-function agentRows(calls: readonly AgentCall[]): AgentUsage[] {
+function chatRow(label: string, chat: ChatTotals | null): AgentUsage {
+  const sum = chat === null ? EMPTY_USAGE : { ...EMPTY_USAGE, calls: chat.calls, inputTokens: chat.inputTokens, outputTokens: chat.outputTokens, costUsd: chat.costUsd };
+  return { agent: "chat", label, recorded: chat !== null, models: chat?.models ?? [], note: chat === null ? CHAT_NOTE : null, ...sum };
+}
+
+function agentRows(calls: readonly AgentCall[], chat: ChatTotals | null): AgentUsage[] {
   return AGENTS.map(({ agent, label }) => {
+    if (agent === "chat") return chatRow(label, chat);
     const mine = calls.filter((c) => c.agent === agent);
     const sum = mine.reduce<UsageTotals>((s, c) => addUsage(s, c.usage), EMPTY_USAGE);
-    const recorded = agent !== "chat";
-    return { agent, label, recorded, models: unique(mine.map((c) => c.model)), note: recorded ? null : CHAT_NOTE, ...sum };
+    return { agent, label, recorded: true, models: unique(mine.map((c) => c.model)), note: null, ...sum };
   });
 }
 
@@ -272,15 +280,18 @@ function spenderRows(ledger: Ledger, results: readonly ItemResult[], repo: strin
     .sort((a, b) => b.metrics.tokens - a.metrics.tokens || a.id.localeCompare(b.id));
 }
 
-/** Token use and estimated cost per agent, run, attempt and item, from the ledger; live runs only unless scope is "all". */
-export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "live"): Usage {
+/**
+ * Token use and estimated cost per agent, run, attempt and item, from the ledger; live runs only unless scope is "all".
+ * `chat` is the chat usage log's totals (all time, whatever the scope), shown in the Chat row and kept out of the summary.
+ */
+export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "live", chat: ChatTotals | null = null): Usage {
   const kinds = scopeKinds(scope);
   const events = readEvents(ledger, kinds).flatMap((e) => {
     const call = agentCall(e.type, readDetail(e.detail));
     return call === null ? [] : [{ ...e, call }];
   });
   const calls = events.map((e) => e.call);
-  const agents = agentRows(calls);
+  const agents = agentRows(calls, chat);
   const total = calls.reduce<UsageTotals>((s, c) => addUsage(s, c.usage), EMPTY_USAGE);
   const perRun = listRunItemResults(ledger, kinds);
   const attempts = attemptRows(ledger, events);
@@ -300,6 +311,7 @@ export function buildUsage(ledger: Ledger, repo: string | null, scope: Scope = "
       tokensPerAttemptP90: percentile(perAttempt, 0.9),
       cacheShare: rate(total.cachedInputTokens, total.inputTokens),
     },
+    chat,
     agents,
     runs: runRows(ledger, kinds, events, perRun),
     attempts,

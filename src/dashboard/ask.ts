@@ -1,7 +1,8 @@
 import type { IncomingMessage } from "node:http";
-import { findMentions, MAX_QUESTION_CHARS, MAX_HISTORY_TURNS, type Citations, type Mention } from "../agents/crew-chat.js";
-import { prUrl } from "./data.js";
-import { html, itemHref, runHref, type PageParts, type SafeHtml } from "./html.js";
+import { MAX_QUESTION_CHARS, MAX_HISTORY_TURNS } from "../agents/crew-chat.js";
+import { html, type PageParts } from "./html.js";
+
+export { answerHtml } from "./markdown.js";
 
 export const ASK_PATH = "/api/ask";
 export const MAX_ASK_BODY = 16 * 1024;
@@ -30,25 +31,6 @@ export function readBody(req: IncomingMessage, max: number): Promise<string | nu
     req.on("end", () => ok(size > max ? null : Buffer.concat(chunks).toString("utf8")));
     req.on("error", fail);
   });
-}
-
-function mentionLink(m: Mention, text: string, repo: string | null): SafeHtml | string {
-  if (m.kind === "run") return html`<a href="${runHref(m.id)}">${text}</a>`;
-  if (m.kind === "item") return html`<a href="${itemHref(m.id)}">${text}</a>`;
-  const url = prUrl(repo, Number(m.id));
-  return url === null ? text : html`<a href="${url}" rel="noreferrer">${text}</a>`;
-}
-
-/** The answer HTML-escaped, with the cited runs and items linked to their pages and PRs to GitHub when the repo is known. */
-export function answerHtml(answer: string, citations: Citations, repo: string | null): SafeHtml {
-  const pieces: (SafeHtml | string)[] = [];
-  let at = 0;
-  for (const m of findMentions(answer, citations)) {
-    pieces.push(answer.slice(at, m.start), mentionLink(m, answer.slice(m.start, m.end), repo));
-    at = m.end;
-  }
-  pieces.push(answer.slice(at));
-  return html`${pieces}`;
 }
 
 /** Questions offered on the empty Ask page; a click puts one in the box. */
@@ -144,9 +126,8 @@ const ASK_SCRIPT = `
       answer.innerHTML = data.answerHtml;
       card.append(answer, citations(answer, data.citations));
       if (data.error) card.append(el("p", "msg-error small", "Stopped early: " + data.error));
-      const u = data.usage;
       const tools = data.toolCalls.length === 0 ? "nothing" : [...new Set(data.toolCalls.map((c) => c.name))].join(", ");
-      card.append(el("p", "looked", "Looked at " + tools + " · " + u.inputTokens + " input + " + u.outputTokens + " output tokens · $" + u.costUsd.toFixed(4)));
+      card.append(el("p", "looked", "Looked at " + tools));
       add(card);
       history.push({ role: "user", text: question }, { role: "assistant", text: data.answer });
       box.value = "";

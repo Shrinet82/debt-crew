@@ -11,7 +11,8 @@ const scopeWords = (scope: Scope): string => (scope === "live" ? "live runs" : "
 
 function kpis(u: Usage): SafeHtml {
   const s = u.summary;
-  const covered = s.billing.includes("subscription") ? `subscription covered ${usd(s.subscriptionCoveredUsd)}` : "local estimate";
+  const estimate = s.billing.includes("subscription") ? `subscription covered ${usd(s.subscriptionCoveredUsd)}` : "local estimate";
+  const covered = u.chat === null ? estimate : `${estimate} · chat ${usd(u.chat.costUsd)} (all time)`;
   return html`<div class="kpis">${kpi("total tokens", compact(s.tokens), { hero: true, sub: "input + output" })}
 ${kpi("estimated cost", usd(s.costUsd), { sub: covered })}
 ${kpi("cost per kept fix", usd(s.costPerKeptFix), { sub: `${s.keptFixes} kept fixes` })}
