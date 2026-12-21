@@ -308,9 +308,48 @@ export function attemptSteps(steps: readonly StepView[]): StepMark[] {
   });
 }
 
-/** A legend of tones with their words. */
+/** A legend of tones with their words; each swatch is drawn like the charts draw the tone. */
 export const legend = (entries: readonly [Tone, string][]): SafeHtml =>
-  html`<div class="legend">${entries.map(([tone, text]) => html`<span><i class="${tone}"></i>${text}</span>`)}</div>`;
+  html`<div class="legend">${entries.map(
+    ([tone, text]) =>
+      html`<span><svg class="sw" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><rect class="${tone}" x="0.5" y="0.5" width="9" height="9" rx="2"/></svg>${text}</span>`,
+  )}</div>`;
+
+/** A count in a short form: `950`, `1.2k`, `113k`, `4.5M`. */
+export function compact(n: number | null): string {
+  if (n === null || !Number.isFinite(n)) return "n/a";
+  const abs = Math.abs(n);
+  const short = (v: number, unit: string): string => `${v < 10 ? v.toFixed(1).replace(/\.0$/, "") : Math.round(v)}${unit}`;
+  if (abs >= 999_500) return short(n / 1_000_000, "M");
+  if (abs >= 1000) return short(n / 1000, "k");
+  return String(Math.round(n));
+}
+
+/** Dollars with four decimals under a dollar (`$0.0044`), else two (`$12.30`). */
+export function usd(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return "n/a";
+  return `$${v.toFixed(Math.abs(v) < 1 ? 4 : 2)}`;
+}
+
+/** The middle value (the mean of the two middle ones for an even count), or null for none. */
+export function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? (s[m] ?? null) : ((s[m - 1] ?? 0) + (s[m] ?? 0)) / 2;
+}
+
+const STRIP_WIDTH = 200;
+const STRIP_PAD = 6;
+
+/** Values as dots on one line from 0 to `max`, in the tone's look, with the median as a dark mark. */
+export function dotStrip(values: readonly number[], max: number, tone: Tone, label: string): SafeHtml {
+  const x = (v: number): string => n1(STRIP_PAD + (max <= 0 ? 0 : Math.min(1, Math.max(0, v / max))) * (STRIP_WIDTH - 2 * STRIP_PAD));
+  const mid = median(values);
+  const dots = values.map((v) => html`<circle class="${tone}" cx="${x(v)}" cy="8" r="3.5"/>`);
+  const mark = mid === null ? "" : html`<rect class="med" x="${x(mid)}" y="1" width="1.5" height="14" transform="translate(-0.75 0)"/>`;
+  return html`<svg class="dots strip" viewBox="0 0 ${STRIP_WIDTH} 16" width="${STRIP_WIDTH}" height="16" role="img" aria-label="${label}"><title>${label}</title><rect class="track" x="${STRIP_PAD}" y="7" width="${STRIP_WIDTH - 2 * STRIP_PAD}" height="2"/>${dots}${mark}</svg>`;
+}
 
 /** Grey placeholder lines while something loads. */
 export const skeleton = (): SafeHtml => html`<span class="skel w80"></span><span class="skel w60"></span><span class="skel w40"></span>`;

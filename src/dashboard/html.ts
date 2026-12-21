@@ -1,4 +1,4 @@
-import { SHELL_SCRIPT } from "./client.js";
+import { LIST_SCRIPT, SHELL_SCRIPT } from "./client.js";
 import type { NavTargets } from "./data.js";
 import { iconSvg, LOGO_SVG, type IconName } from "./icons.js";
 import { BODY_FONT_PX, STYLE } from "./styles.js";
@@ -77,18 +77,32 @@ export function prLink(prNumber: number | null, url: string | null): SafeHtml {
 
 export const icon = (name: IconName): SafeHtml => new SafeHtml(iconSvg(name));
 
-export type Tone = "kept" | "rejected" | "repaired" | "muted";
+/** Verdict tones, and the same three amber encodings by look (solid, pale with an edge, striped) for other data. */
+export type VerdictTone = "kept" | "rejected" | "repaired" | "muted";
+export type Tone = VerdictTone | "solid" | "pale" | "striped";
 
-export const badge = (tone: Tone, text: string): SafeHtml => html`<span class="badge ${tone}">${text}</span>`;
+/** The id of the amber stripe pattern each page defines once, for "kept after repair". */
+export const STRIPES_ID = "stripes";
+
+/** Hidden SVG defs: the stripe pattern (amber on pale amber) the charts and chips fill with. */
+export const SVG_DEFS = new SafeHtml(
+  `<svg class="defs" aria-hidden="true" focusable="false" width="0" height="0"><defs><pattern id="${STRIPES_ID}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#f1d9c2"/><rect width="2" height="4" fill="#a55d12"/></pattern></defs></svg>`,
+);
+
+/** A striped edge for a "kept after repair" chip; nothing for other tones. */
+export const toneEdge = (tone: Tone): SafeHtml =>
+  tone === "repaired" ? html`<svg class="edge" viewBox="0 0 6 18" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="repaired" width="6" height="18"/></svg>` : html``;
+
+export const badge = (tone: Tone, text: string): SafeHtml => html`<span class="badge ${tone}">${toneEdge(tone)}${text}</span>`;
 
 /** The tone of a final result: kept, kept after a repair, rejected, or not decided. */
-export function verdictTone(verdict: string | null, attempts: number): Tone {
+export function verdictTone(verdict: string | null, attempts: number): VerdictTone {
   if (verdict === null) return "muted";
   if (verdict !== "KEEP") return "rejected";
   return attempts > 1 ? "repaired" : "kept";
 }
 
-const VERDICT_WORDS: Readonly<Record<Tone, string>> = { kept: "kept", repaired: "kept after repair", rejected: "rejected", muted: "pending" };
+const VERDICT_WORDS: Readonly<Record<VerdictTone, string>> = { kept: "kept", repaired: "kept after repair", rejected: "rejected", muted: "pending" };
 
 /** The words for a final result, as the verdict chip shows them. */
 export function verdictWord(verdict: string | null, attempts: number): string {
@@ -104,6 +118,45 @@ export interface Column<T> {
   head: string;
   cell: (row: T) => unknown;
   num?: boolean;
+  /** The value a click on the header sorts by; the column cannot be sorted without it. Null sorts last. */
+  sort?: (row: T) => number | string | null;
+  /** A tooltip on the header. */
+  title?: string;
+}
+
+export interface TableOptions<T> {
+  id?: string;
+  /** The text the search box matches in a row (see `searchText`); rows carry it as `data-text`. */
+  text?: (row: T) => string;
+  /** The search the page opened with: rows that do not match are hidden. */
+  query?: string;
+}
+
+const normQuery = (q: string | undefined): string => (q ?? "").trim().toLowerCase();
+
+/** True when the row text holds the query (case-insensitive); an empty query matches every row. */
+export const matchesQuery = (text: string, query: string | undefined): boolean => text.includes(normQuery(query));
+
+/** The text a row is searched by: its parts, lowercased and joined. */
+export const searchText = (...parts: readonly (string | number | null | undefined)[]): string =>
+  parts
+    .filter((p) => p !== null && p !== undefined && p !== "")
+    .join(" ")
+    .toLowerCase();
+
+const sortValue = (v: number | string | null): string => (v === null ? "" : typeof v === "number" ? String(v) : v.toLowerCase());
+
+function headCell<T>(c: Column<T>): SafeHtml {
+  const cls = html`${attr("class", c.num === true ? "num" : null)}${attr("title", c.title)}`;
+  return html`<th${cls}>${c.head}</th>`;
+}
+
+const bodyCell = <T>(c: Column<T>, row: T): SafeHtml =>
+  html`<td class="${numClass(c)}"${c.sort === undefined ? "" : attr("data-v", sortValue(c.sort(row)))}>${c.cell(row)}</td>`;
+
+/** The search box of a list: filters the table with id `tableId` as you type and says how many rows show. */
+export function searchBox(tableId: string, label: string, counts: { shown: number; total: number }, query: string, main = true): SafeHtml {
+  return html`<div class="search" role="search"><input type="search" id="${tableId}-q" data-search-for="${tableId}"${main ? html` data-main` : ""} value="${query}" placeholder="Search" aria-label="${label}" autocomplete="off" spellcheck="false"><span class="count" data-count-for="${tableId}" aria-live="polite">${counts.shown} of ${counts.total}</span></div>`;
 }
 
 export interface Section<T> {
@@ -114,24 +167,37 @@ export interface Section<T> {
 
 const numClass = <T>(c: Column<T>): string | false => (c.num === true ? "num" : false);
 
-/** A table split into labelled sections, each its own body; one empty row when every section is empty. */
-export function sectionedTable<T>(columns: readonly Column<T>[], sections: readonly Section<T>[], empty = "Nothing yet.", id?: string): SafeHtml {
+const hiddenIf = (hide: boolean): SafeHtml | string => (hide ? html` hidden` : "");
+
+/**
+ * A table split into labelled sections, each its own body; one empty row when every section is empty.
+ * With `text`, rows carry their search text, rows not matching `query` are hidden, and a no-match row follows.
+ */
+export function sectionedTable<T>(columns: readonly Column<T>[], sections: readonly Section<T>[], empty = "Nothing yet.", opts: TableOptions<T> = {}): SafeHtml {
   const filled = sections.filter((s) => s.rows.length > 0);
+  const text = opts.text;
+  const shows = (r: T): boolean => text === undefined || matchesQuery(text(r), opts.query);
+  const row = (r: T): SafeHtml => html`<tr${text === undefined ? "" : attr("data-text", text(r))}${hiddenIf(!shows(r))}>${columns.map((c) => bodyCell(c, r))}</tr>`;
+  const label = (s: Section<T>): SafeHtml | string =>
+    s.label === undefined ? "" : html`<tr class="section"${hiddenIf(!s.rows.some(shows))}><th colspan="${columns.length}" scope="colgroup">${s.label}</th></tr>`;
+  const bodyId = text === undefined ? opts.id : undefined;
   const bodies =
     filled.length === 0
-      ? html`<tbody${attr("id", id)}><tr><td class="muted" colspan="${columns.length}">${empty}</td></tr></tbody>`
-      : filled.map(
-          (s, i) => html`<tbody class="stagger"${attr("id", i === 0 ? id : undefined)}>${
-            s.label === undefined ? "" : html`<tr class="section"><th colspan="${columns.length}" scope="colgroup">${s.label}</th></tr>`
-          }${s.rows.map((r) => html`<tr>${columns.map((c) => html`<td class="${numClass(c)}">${c.cell(r)}</td>`)}</tr>`)}</tbody>`,
-        );
-  return html`<div class="scroll"><table>
-<thead><tr>${columns.map((c) => html`<th class="${numClass(c)}">${c.head}</th>`)}</tr></thead>
-${bodies}</table></div>`;
+      ? html`<tbody${attr("id", bodyId)}><tr><td class="muted" colspan="${columns.length}">${empty}</td></tr></tbody>`
+      : filled.map((s, i) => html`<tbody class="stagger"${attr("id", i === 0 ? bodyId : undefined)}>${label(s)}${s.rows.map(row)}</tbody>`);
+  const none = filled.length > 0 && !filled.some((s) => s.rows.some(shows));
+  const noMatch =
+    text === undefined
+      ? ""
+      : html`<tbody class="nomatch"${hiddenIf(!none)}><tr><td class="muted" colspan="${columns.length}">No items match ‘<span data-q>${(opts.query ?? "").trim()}</span>’</td></tr></tbody>`;
+  const sortable = columns.some((c) => c.sort !== undefined) ? html` data-sortable` : "";
+  return html`<div class="scroll"><table${attr("id", text === undefined ? null : opts.id)}${sortable}>
+<thead><tr>${columns.map(headCell)}</tr></thead>
+${bodies}${noMatch}</table></div>`;
 }
 
-export const table = <T>(columns: readonly Column<T>[], rows: readonly T[], empty = "Nothing yet.", id?: string): SafeHtml =>
-  sectionedTable(columns, [{ rows }], empty, id);
+export const table = <T>(columns: readonly Column<T>[], rows: readonly T[], empty = "Nothing yet.", opts?: TableOptions<T>): SafeHtml =>
+  sectionedTable(columns, [{ rows }], empty, opts);
 
 export interface Segment {
   value: number;
@@ -183,7 +249,7 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
 }
 
 /** The page's place in the nav; `run` resolves to Live or Runs, `item` and `none` mark no entry. */
-export type NavKey = "overview" | "live" | "runs" | "run" | "item" | "bench" | "touch" | "ask" | "none";
+export type NavKey = "overview" | "live" | "runs" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
 
 export interface Crumb {
   label: string;
@@ -211,7 +277,7 @@ export interface ShellInfo {
   liveRunId: string | null;
 }
 
-interface NavEntry {
+export interface NavEntry {
   key: NavKey;
   href: string | null;
   label: string;
@@ -228,6 +294,9 @@ export function navEntries(liveRunId: string | null): NavEntry[] {
     { key: "ask", href: "/ask", label: "Ask the crew", icon: "ask" },
   ];
 }
+
+/** The monitoring entry, in its own group under the crew's pages. */
+export const USAGE_NAV: NavEntry = { key: "usage", href: "/usage", label: "Usage", icon: "usage" };
 
 /** The nav entry a page belongs to: a run page is Live when it shows the live run, else Runs; an item page none. */
 export function activeNav(parts: Pick<PageParts, "active" | "runId">, liveRunId: string | null): NavKey | null {
@@ -261,13 +330,14 @@ export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce:
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${parts.title} · Debt Crew</title><style nonce="${nonce}">${new SafeHtml(STYLE)}</style></head>
-<body><a class="sr skip" href="#main">Skip to content</a><div class="shell">
+<body><a class="sr skip" href="#main">Skip to content</a>${SVG_DEFS}<div class="shell">
 <aside class="side" aria-label="Sidebar"><a class="brand" href="/" title="Debt Crew">${new SafeHtml(LOGO_SVG)}<span class="lbl">Debt Crew</span></a>
 <nav><ul>${navEntries(info.liveRunId).map((e) => navItem(e, e.key === active))}</ul></nav>
+<nav class="nav-sub" aria-label="Monitoring"><ul>${navItem(USAGE_NAV, active === "usage")}</ul></nav>
 <div class="side-foot"><div class="repo" title="Target repo">${icon("repo")}<span class="lbl mono">${info.repo ?? "no target repo"}</span></div>
 <div class="status ${on}" data-live="short" title="${state}"><span class="dot"></span><span class="lbl" data-live-text>${alive ? state : "Idle"}</span></div></div></aside>
 <div class="main"><header class="top">${crumbs(parts.crumbs ?? [{ label: parts.title }])}
 <span class="pill ${on}" data-live><span class="dot"></span><span data-live-text>${state}</span></span></header>
 <main class="content" id="main">${parts.body}</main></div></div>
-<script nonce="${nonce}">${new SafeHtml(SHELL_SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
+<script nonce="${nonce}">${new SafeHtml(SHELL_SCRIPT + LIST_SCRIPT + (parts.script ?? ""))}</script></body></html>`.value;
 }

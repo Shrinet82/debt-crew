@@ -15,13 +15,19 @@
  * - `GET /api/bench`: `BenchEntry[]`. Every benchmark label with its kind and summary.
  * - `GET /api/touch[?bench=1]`: `TouchPoints`. Tried, kept, rejected and lines changed per file,
  *   directory and Sonar rule.
+ * - `GET /api/usage[?bench=1]`: `Usage` from `./usage.ts`. Token use and estimated cost per agent (fixer,
+ *   dispatcher, reporter, lessons distiller; chat is not recorded), per run with the fixer budget, per
+ *   attempt and per item, with total tokens, cost per kept fix, tokens per attempt and the cache share.
  *
- * - `POST /api/ask`: the only non-GET route, on only with `--chat`. Body `{ question, history? }` as JSON
+ * Pages take `?q=` to open a list filtered by that search.
+ *
+ * - `POST /api/ask`: the only non-GET route; chat is on unless the dashboard runs with `--no-chat`. Body `{ question, history? }` as JSON
  *   (question at most 500 characters, up to 6 earlier `{ role: "user" | "assistant", text }` turns) answers
  *   `ChatResult` from `../agents/crew-chat.ts` plus `answerHtml`: `answer`, `citations` (runs, items, prs),
  *   `toolCalls`, `usage` (tokens, cost) and `error`. Needs a loopback Host, an Origin equal to the dashboard's
  *   own origin (403), `Content-Type: application/json` (415) and a body of at most 16 KB (413); a bad body
- *   answers 400, chat off 503, a question while another is being answered 429, other methods 405.
+ *   answers 400, chat off or unavailable 503 (with the reason), a question while another is being answered 429,
+ *   other methods 405.
  *
  * Unknown routes answer 404 with `{ "error": ... }`, methods other than GET and HEAD answer 405.
  * The ledger connection must be read-only; the server never writes, and chat only reads.
@@ -30,31 +36,43 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { parseChatInput, type ChatInput, type CrewChat } from "../agents/crew-chat.js";
 import type { Ledger } from "../ledger/db.js";
-import { answerHtml, ASK_PATH, askPage, isJsonContentType, isOwnOrigin, MAX_ASK_BODY, readBody } from "./ask.js";
+import { answerHtml, ASK_PATH, askPage, CHAT_OFF, isJsonContentType, isOwnOrigin, MAX_ASK_BODY, readBody } from "./ask.js";
 import {
   buildNow,
   buildOverview,
   buildTouchPoints,
   getItemDetail,
   getRunDetail,
+  isKept,
+  itemMetrics,
   itemTimings,
   listBenchmarks,
   listEvents,
+  listItemResults,
   listRuns,
   navTargets,
+  scopeKinds,
   type RunDetail,
   type Scope,
 } from "./data.js";
 import { layout, type PageParts, type ShellInfo } from "./html.js";
 import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage, type NightView } from "./pages.js";
+import { usagePage } from "./usage-page.js";
+import { buildUsage } from "./usage.js";
 
 export interface DashboardContext {
   ledger: Ledger;
   /** owner/name of the target repo for PR links, or null to show bare PR numbers. */
   repo: string | null;
-  /** The chat agent when the dashboard runs with `--chat`. */
+  /** The chat agent; null or absent when chat is off or unavailable. */
   chat?: CrewChat | null;
+  /** Why chat is unavailable (never a credential value), shown on the Ask page and in 503 answers. */
+  chatUnavailable?: string | null;
 }
+
+/** The longest search a page takes from `?q=`. */
+const MAX_QUERY = 200;
+const queryOf = (q: URLSearchParams): string => (q.get("q") ?? "").trim().slice(0, MAX_QUERY);
 
 type Get<T> = (ctx: DashboardContext, query: URLSearchParams, id: string) => T | null;
 
@@ -79,6 +97,11 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { path: "/api/items/:id", doc: "One item with its attempts, steps, diffs, lessons and events.", get: (c, _q, id) => getItemDetail(c.ledger, id, c.repo) },
   { path: "/api/bench", doc: "Every benchmark label with its summary.", get: (c) => listBenchmarks(c.ledger) },
   { path: "/api/touch", doc: "Touch points per file, directory and rule; ?bench=1 includes bench runs.", get: (c, q) => buildTouchPoints(c.ledger, scopeOf(q)) },
+  {
+    path: "/api/usage",
+    doc: "Token use and estimated cost per agent, run, attempt and item; ?bench=1 includes bench runs.",
+    get: (c, q) => buildUsage(c.ledger, c.repo, scopeOf(q)),
+  },
 ];
 
 /** How many recent events the Live page lists. */
@@ -93,32 +116,39 @@ function latestNight(ctx: DashboardContext): NightView | null {
   return detail === null ? null : { detail, timings: itemTimings(ctx.ledger, detail.items) };
 }
 
-const livePage = (ctx: DashboardContext, d: RunDetail): PageParts =>
+const livePage = (ctx: DashboardContext, d: RunDetail, query: string): PageParts =>
   runPage(d, {
     now: buildNow(ctx.ledger),
     timings: itemTimings(ctx.ledger, d.items),
     events: listEvents(ctx.ledger, { runId: d.run.runId, limit: LIVE_EVENTS }),
     latestItemId: navTargets(ctx.ledger).latestItemId,
+    metrics: itemMetrics(ctx.ledger, d.items),
+    query,
   });
 
+function overviewPage(c: DashboardContext, q: URLSearchParams): PageParts {
+  const scope = scopeOf(q);
+  const kept = listItemResults(c.ledger, { kinds: scopeKinds(scope) }).filter(isKept);
+  return homePage(buildOverview(c.ledger, c.repo, scope), buildNow(c.ledger), buildTouchPoints(c.ledger, scope), {
+    night: latestNight(c),
+    bench: listBenchmarks(c.ledger),
+    metrics: itemMetrics(c.ledger, kept),
+    query: queryOf(q),
+  });
+}
+
 const PAGE_ROUTES: readonly PageRoute[] = [
-  {
-    path: "/",
-    render: (c, q) =>
-      homePage(buildOverview(c.ledger, c.repo, scopeOf(q)), buildNow(c.ledger), buildTouchPoints(c.ledger, scopeOf(q)), {
-        night: latestNight(c),
-        bench: listBenchmarks(c.ledger),
-      }),
-  },
-  { path: "/runs", render: (c) => runsPage(listRuns(c.ledger)) },
-  { path: "/runs/:id", render: (c, _q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d)) },
+  { path: "/", render: overviewPage },
+  { path: "/runs", render: (c, q) => runsPage(listRuns(c.ledger), queryOf(q)) },
+  { path: "/runs/:id", render: (c, q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d, queryOf(q))) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
-  { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q))) },
-  { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "") },
+  { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q)), queryOf(q)) },
+  { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q)), queryOf(q)) },
+  { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "", c.chatUnavailable ?? CHAT_OFF) },
 ];
 
-const ASK_DOC = "POST only, with --chat: answers { question, history? } from the ledger through read-only tools.";
+const ASK_DOC = "POST only: answers { question, history? } from the ledger through read-only tools; 503 when chat is off or unavailable.";
 
 const nullable = <T, R>(v: T | null, f: (v: T) => R): R | null => (v === null ? null : f(v));
 
@@ -232,11 +262,14 @@ function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardCon
 
 type Refusal = readonly [status: number, error: string];
 
-function askRefusal(chat: CrewChat | null | undefined, req: IncomingMessage): Refusal | null {
+/** The 503 error of an ask while chat is off or unavailable. */
+export const chatUnavailableError = (reason: string | null | undefined): string => `chat unavailable: ${reason ?? CHAT_OFF}`;
+
+function askRefusal(ctx: DashboardContext, req: IncomingMessage): Refusal | null {
   if (req.method !== "POST") return [405, "method not allowed"];
   if (!isLoopbackHostHeader(req.headers.host)) return [403, "host not allowed"];
   if (!isOwnOrigin(req.headers.origin, req.headers.host)) return [403, "origin not allowed"];
-  if (!chat) return [503, "chat is off; start the dashboard with --chat"];
+  if (!ctx.chat) return [503, chatUnavailableError(ctx.chatUnavailable)];
   if (!isJsonContentType(req.headers["content-type"])) return [415, "content type must be application/json"];
   return null;
 }
@@ -250,11 +283,12 @@ function parseJson(text: string): unknown {
 }
 
 /** The checked question, or why the request is refused. */
-async function readAsk(chat: CrewChat | null | undefined, req: IncomingMessage): Promise<Refusal | { chat: CrewChat; input: ChatInput }> {
-  const refused = askRefusal(chat, req);
+async function readAsk(ctx: DashboardContext, req: IncomingMessage): Promise<Refusal | { chat: CrewChat; input: ChatInput }> {
+  const refused = askRefusal(ctx, req);
+  const chat = ctx.chat;
   if (refused !== null || !chat) {
     req.resume();
-    return refused ?? [503, "chat is off"];
+    return refused ?? [503, chatUnavailableError(ctx.chatUnavailable)];
   }
   const text = await readBody(req, MAX_ASK_BODY);
   if (text === null) return [413, `body is larger than ${MAX_ASK_BODY} bytes`];
@@ -266,7 +300,7 @@ async function readAsk(chat: CrewChat | null | undefined, req: IncomingMessage):
 
 async function handleAsk(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void): Promise<void> {
   try {
-    const ask = await readAsk(ctx.chat, req);
+    const ask = await readAsk(ctx, req);
     if (!("chat" in ask)) {
       const [status, error] = ask;
       sendJson(req, res, status, { error }, status === 405 ? { allow: "POST" } : {});

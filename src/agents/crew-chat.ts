@@ -26,6 +26,7 @@ import {
   type Scope,
 } from "../dashboard/data.js";
 import { pct } from "../dashboard/html.js";
+import { buildUsage } from "../dashboard/usage.js";
 import { getItem, type Ledger } from "../ledger/db.js";
 import { costUsd, type Prices } from "./dispatcher.js";
 
@@ -146,7 +147,7 @@ export function foundResult(data: unknown): JsonObject {
 }
 
 /** Fields that hold a share from 0 to 1. */
-const SHARE_KEYS: ReadonlySet<string> = new Set(["rate", "keptRate", "firstTryKeptRate", "finalKeptRate", "keptRateWith", "keptRateWithout"]);
+const SHARE_KEYS: ReadonlySet<string> = new Set(["rate", "keptRate", "firstTryKeptRate", "finalKeptRate", "keptRateWith", "keptRateWithout", "cacheShare"]);
 const points = (v: number): string => `${v.toFixed(1)} points`;
 
 function formatField(key: string, v: unknown, intervalAs: ((x: number) => string) | null): unknown {
@@ -249,7 +250,7 @@ export function citationsOf(answer: string, ids: IdSets): Citations {
 
 type ToolInput = Record<string, unknown>;
 
-interface ToolSpec {
+export interface ToolSpec {
   name: string;
   description: string;
   properties?: Record<string, JsonObject>;
@@ -377,6 +378,17 @@ export const CHAT_TOOLS: readonly ToolSpec[] = [
   },
 ];
 
+/** Read-only token use and cost, the same data as the dashboard's Usage page and `/api/usage`. */
+export const GET_USAGE_TOOL: ToolSpec = {
+  name: "get_usage",
+  description: "Token use and cost per agent, run and item; use for questions about how much the agents spent.",
+  properties: BENCH_FLAG,
+  run: (d, i) => buildUsage(d.ledger, d.repo, scopeOf(i)),
+};
+
+/** Every tool the chat agent can call. */
+const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL];
+
 /** The tool calls, ids seen and stop reason of one question. */
 class ChatSession {
   readonly calls: ToolCallRecord[] = [];
@@ -410,10 +422,15 @@ class ChatSession {
 
 /** Runs one chat tool on the ledger: its trimmed result, or a not-found result for an unknown id. */
 export function runChatTool(data: ChatData, name: string, input: ToolInput = {}): JsonObject {
-  const spec = CHAT_TOOLS.find((t) => t.name === name);
+  const spec = AGENT_TOOLS.find((t) => t.name === name);
   if (spec === undefined) throw new Error(`unknown chat tool: ${name}`);
+  return runToolSpec(data, spec, input);
+}
+
+/** Runs one tool spec on the ledger: its trimmed result, or a not-found result for an unknown id. */
+export function runToolSpec(data: ChatData, spec: ToolSpec, input: ToolInput = {}): JsonObject {
   const result = spec.run(data, input);
-  return result === null ? notFoundResult(spec.missing?.(input) ?? name) : foundResult(formatRates(result));
+  return result === null ? notFoundResult(spec.missing?.(input) ?? spec.name) : foundResult(formatRates(result));
 }
 
 function toTool(spec: ToolSpec, session: ChatSession): ToolDefinition {
@@ -469,8 +486,8 @@ export function chatPrompt(input: ChatInput): string {
 async function runChat(deps: CrewChatDeps, input: ChatInput, session: ChatSession, signal: AbortSignal, tally: { input: number; output: number }): Promise<string> {
   const provider = countingProvider(deps.provider, signal, tally);
   const tools = new ToolRegistry({ validateInput: true });
-  for (const spec of CHAT_TOOLS) tools.register(toTool(spec, session));
-  const agent = { id: "crew-chat", name: "crew-chat", instructions: loadInstructions(), model: provider.id, tools: CHAT_TOOLS.map((t) => t.name) };
+  for (const spec of AGENT_TOOLS) tools.register(toTool(spec, session));
+  const agent = { id: "crew-chat", name: "crew-chat", instructions: loadInstructions(), model: provider.id, tools: AGENT_TOOLS.map((t) => t.name) };
   const workflow = defineWorkflow({ name: "crew-chat", steps: [agentStep("answer", agent, { inline: true })] });
   const runtime = new OmegaRuntime({ providers: new ProviderRegistry().register(provider), tools, maxTurns: session.maxCalls });
   const runner = new AgentWorkflowRunner({ runtime, journal: false });

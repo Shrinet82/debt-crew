@@ -114,7 +114,7 @@ describe("ask API", () => {
   it("answers 503 when chat is off", async () => {
     const res = await post({ question: "q" }, {}, offBase);
     expect(res.status).toBe(503);
-    expect(JSON.parse(res.body).error).toMatch(/--chat/);
+    expect(JSON.parse(res.body).error).toMatch(/--no-chat|chat is off/);
   });
 
   it("answers 405 for GET and other methods on /api/ask, and still 405 for POST elsewhere", async () => {
@@ -148,8 +148,8 @@ describe("ask API", () => {
     expect(page).toContain('fetch("/api/ask"');
     expect(page.match(/<script/g)).toHaveLength(1);
     const off = await (await fetch(`${offBase}/ask`)).text();
-    expect(off).toContain("Chat is off");
-    expect(off).toContain("--chat");
+    expect(off).toContain("Chat unavailable");
+    expect(off).toContain("--no-chat");
     expect(off).not.toContain("ask-form");
   });
 

@@ -161,20 +161,24 @@ const ASK_SCRIPT = `
 })();
 `;
 
-/** The Ask page: the chat when it is on (with the model id), else how to turn it on. */
-export function askPage(model: string | null, prefill: string): PageParts {
+/** Why chat is off when the server was given no reason. */
+export const CHAT_OFF = "chat is off";
+
+/** The Ask page: the chat when it is on (with the model id), else a calm card saying why it is unavailable. */
+export function askPage(model: string | null, prefill: string, unavailable: string = CHAT_OFF): PageParts {
   if (model === null) {
-    const body = html`<div class="ask"><section class="card stack"><h1>Ask the crew</h1><p>Chat is off. Start the dashboard with <code>npm run dashboard -- --chat</code> to turn it on.
-It needs the AWS credentials of the Bedrock model in the environment. It uses <code>models.chat</code> and <code>models.chatPrices</code> from the config file,
-else <code>models.agent</code> and <code>models.prices</code> (with the crew's defaults).</p></section></div>`;
+    const body = html`<div class="fit f-ask"><div class="ask"><section class="card stack"><h1>Ask the crew</h1><p><strong>Chat unavailable: ${unavailable}</strong></p>
+<p class="muted">Chat is on unless the dashboard is started with <code>--no-chat</code>. It needs the AWS credentials of the Bedrock model in the environment.
+It uses <code>models.chat</code> and <code>models.chatPrices</code> from the config file, else <code>models.agent</code> and <code>models.prices</code> (with the crew's defaults).</p></section></div></div>`;
     return { title: "Ask", active: "ask", crumbs: [{ label: "Ask the crew" }], body };
   }
-  const body = html`<div class="ask">
+  const body = html`<div class="fit f-ask"><div class="ask">
+<div class="ask-scroll pscroll" tabindex="0" aria-label="Conversation">
 <div id="ask-empty" class="ask-empty"><h1>Ask the crew</h1><p class="muted">Answers come only from the ledger, through read-only lookups.</p>
 <div class="chips">${SUGGESTIONS.map((q) => html`<button type="button" class="suggest" data-q="${q}">${q}</button>`)}</div></div>
-<div id="ask-log" class="ask-log" aria-live="polite"></div>
+<div id="ask-log" class="ask-log" aria-live="polite"></div></div>
 <form id="ask-form" class="composer"><label class="sr" for="ask-q">Question</label><textarea id="ask-q" rows="3" maxlength="${MAX_QUESTION_CHARS}" required placeholder="What happened on item …?">${prefill.slice(0, MAX_QUESTION_CHARS)}</textarea>
 <div class="row"><span class="small muted">Enter to send · Shift+Enter for a new line</span><button type="submit" id="ask-send" class="btn primary">Ask</button></div></form>
-<p class="foot-note">Model <span class="mono">${model}</span> · nothing is stored, reloading the page clears the conversation.</p></div>`;
+<p class="foot-note">Model <span class="mono">${model}</span> · nothing is stored, reloading the page clears the conversation.</p></div></div>`;
   return { title: "Ask", active: "ask", crumbs: [{ label: "Ask the crew" }], body, script: ASK_SCRIPT };
 }

@@ -110,3 +110,112 @@ export const SHELL_SCRIPT = `
   setInterval(tick, 5000);
 })();
 `;
+
+/**
+ * Lists and panels. A search box filters its table as you type (rows carry their search text) and says how
+ * many rows show; the main one keeps the query in the URL as ?q=, "/" focuses it and Escape clears it.
+ * A sortable header toggles ascending and descending (within each section). A scroll panel fades at the
+ * bottom while more is below.
+ */
+export const LIST_SCRIPT = `
+(() => {
+  const fade = (box) => {
+    if (box.parentElement) box.parentElement.classList.toggle("more", box.scrollHeight - box.scrollTop - box.clientHeight > 1);
+  };
+  const filter = (input) => {
+    const table = document.getElementById(input.dataset.searchFor);
+    if (!table) return;
+    const raw = input.value.trim();
+    const q = raw.toLowerCase();
+    let shown = 0;
+    let total = 0;
+    for (const body of table.tBodies) {
+      const rows = [...body.querySelectorAll("tr[data-text]")];
+      for (const row of rows) {
+        row.hidden = !row.dataset.text.includes(q);
+        total += 1;
+        if (!row.hidden) shown += 1;
+      }
+      const label = body.querySelector("tr.section");
+      if (label) label.hidden = rows.every((r) => r.hidden);
+    }
+    const none = table.querySelector("tbody.nomatch");
+    if (none) {
+      none.hidden = total === 0 || shown > 0;
+      const say = none.querySelector("[data-q]");
+      if (say) say.textContent = raw;
+    }
+    const count = document.querySelector('[data-count-for="' + table.id + '"]');
+    if (count) count.textContent = shown + " of " + total;
+    const box = table.closest(".pscroll");
+    if (box) fade(box);
+    if (!input.hasAttribute("data-main")) return;
+    const url = new URL(location.href);
+    if (raw === "") url.searchParams.delete("q");
+    else url.searchParams.set("q", raw);
+    history.replaceState(null, "", url);
+  };
+  const keyOf = (row, i) => (row.cells[i] ? row.cells[i].dataset.v || "" : "");
+  const compare = (a, b) => {
+    if (a === "" || b === "") return a === b ? 0 : a === "" ? 1 : -1;
+    const x = Number(a);
+    const y = Number(b);
+    return Number.isFinite(x) && Number.isFinite(y) ? x - y : a.localeCompare(b);
+  };
+  const sort = (th) => {
+    const table = th.closest("table");
+    const i = th.cellIndex;
+    const dir = th.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
+    for (const other of table.querySelectorAll("th[aria-sort]")) other.setAttribute("aria-sort", "none");
+    th.setAttribute("aria-sort", dir);
+    const sign = dir === "ascending" ? 1 : -1;
+    for (const body of table.tBodies) {
+      const rows = [...body.querySelectorAll("tr[data-text]")];
+      rows.sort((a, b) => {
+        const ka = keyOf(a, i);
+        const kb = keyOf(b, i);
+        return ka === "" || kb === "" ? compare(ka, kb) : sign * compare(ka, kb);
+      });
+      body.append(...rows);
+    }
+  };
+  for (const input of document.querySelectorAll("input[data-search-for]")) {
+    input.addEventListener("input", () => filter(input));
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || input.value === "") return;
+      ev.preventDefault();
+      input.value = "";
+      filter(input);
+    });
+    if (input.value !== "") filter(input);
+  }
+  for (const table of document.querySelectorAll("table[data-sortable]")) {
+    const cells = [...table.querySelectorAll("tbody tr[data-text]")].flatMap((r) => [...r.cells]);
+    for (const th of table.tHead ? table.tHead.rows[0].cells : []) {
+      if (!cells.some((td) => td.cellIndex === th.cellIndex && td.hasAttribute("data-v"))) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sorter";
+      button.append(...th.childNodes);
+      th.append(button);
+      th.setAttribute("aria-sort", "none");
+      button.addEventListener("click", () => sort(th));
+    }
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const t = ev.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const main = document.querySelector("input[data-main]");
+    if (!main) return;
+    ev.preventDefault();
+    main.focus();
+    main.select();
+  });
+  for (const box of document.querySelectorAll(".pscroll")) {
+    box.addEventListener("scroll", () => fade(box), { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => fade(box)).observe(box);
+    fade(box);
+  }
+})();
+`;
