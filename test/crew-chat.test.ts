@@ -205,7 +205,7 @@ describe("crew chat", () => {
       expect(r.toolCalls).toEqual([{ name: "get_item", input: { itemId: "a" } }]);
       expect(r.usage).toEqual({ inputTokens: 300, outputTokens: 50, costUsd: costUsd(PRICES, 300, 50) });
       const requests = (d.provider as ReturnType<typeof scriptedProvider>).requests;
-      expect(requests[0]?.tools.map((t) => t.name)).toHaveLength(11);
+      expect(requests[0]?.tools.map((t) => t.name)).toHaveLength(12);
       expect(JSON.stringify(requests[0]?.messages)).toContain("Debt Crew's guide");
       expect(toolResultsIn(requests[1])[0]).toMatchObject({ found: true, item: { id: "a", runId: NIGHT_1 } });
     });

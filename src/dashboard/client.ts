@@ -119,6 +119,13 @@ export const SHELL_SCRIPT = `
       location.assign(url);
     });
   }
+  const pick = document.querySelector("[data-range-select]");
+  if (pick) {
+    pick.addEventListener("change", () => {
+      if (pick.value === "custom") pick.closest(".range").setAttribute("data-custom", "");
+      else location.assign(pick.value);
+    });
+  }
   const markAll = document.querySelector("[data-seen-all]");
   if (markAll) {
     markAll.addEventListener("click", async () => {

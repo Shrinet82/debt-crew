@@ -64,9 +64,11 @@ import {
   type Scope,
 } from "./data.js";
 import { layout, type PageParts, type ShellInfo, html } from "./html.js";
-import { emptyRangeText, isAll, istDate, parseRange, presets, rangeInfo, rangeQuery, type DateRange } from "./range.js";
+import { ALL_RANGE, emptyRangeText, isAll, istDate, parseRange, presets, rangeInfo, rangeQuery, type DateRange } from "./range.js";
 import { buildUnseen, recordVisit } from "./seen.js";
 import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPage, type NightView } from "./pages.js";
+import { buildReports, dispositionOf, download, isReportFormat, nightFilename, rangeFilename } from "./reports.js";
+import { reportPage, reportsPage } from "./reports-page.js";
 import { usagePage } from "./usage-page.js";
 import { buildUsage } from "./usage.js";
 
@@ -167,6 +169,8 @@ function overviewPage(c: DashboardContext, q: URLSearchParams): PageParts {
 const PAGE_ROUTES: readonly PageRoute[] = [
   { path: "/", render: overviewPage, ranged: true },
   { path: "/runs", render: (c, q) => runsPage(listRuns(c.ledger, rangeOf(q)), queryOf(q), new Set(buildUnseen(c.ledger, c.dataDir).runs.map((r) => r.runId))), ranged: true },
+  { path: "/reports", render: (c, q) => reportsPage(buildReports(c.ledger, c.repo ?? "", rangeOf(q)), new Set(buildUnseen(c.ledger, c.dataDir).runs.map((r) => r.runId)), queryOf(q)), ranged: true },
+  { path: "/reports/:id", render: (c, _q, id) => nullable(buildReports(c.ledger, c.repo ?? "", ALL_RANGE, id).nights[0] ?? null, reportPage) },
   { path: "/runs/:id", render: (c, q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d, queryOf(q))) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
@@ -301,7 +305,7 @@ function handleApi(req: IncomingMessage, res: ServerResponse, ctx: DashboardCont
 /** The page's body replaced by the empty-range text when no run of the page's kind started in the range. */
 function withEmptyRange(ctx: DashboardContext, route: PageRoute, query: URLSearchParams, page: PageParts): PageParts {
   const range = rangeOf(query);
-  if (isAll(range)) return page;
+  if (isAll(range) || route.path === "/reports") return page;
   const all = scopeOf(query) === "all";
   const runs = listRuns(ctx.ledger, range).filter((r) => route.path === "/runs" || r.group === "live" || (all && r.group === "bench"));
   if (runs.length > 0) return page;
@@ -317,7 +321,7 @@ function handlePage(req: IncomingMessage, res: ServerResponse, ctx: DashboardCon
   }
   if (ctx.dataDir && req.method === "GET") {
     try {
-      recordVisit(ctx.dataDir, found.route.path === "/runs/:id" ? [found.id] : [], clockOf(ctx).toISOString());
+      recordVisit(ctx.dataDir, found.route.path === "/runs/:id" || found.route.path === "/reports/:id" ? [found.id] : [], clockOf(ctx).toISOString());
     } catch (e) {
       log(`dashboard: could not write the state file: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -437,6 +441,31 @@ async function handleSeenPost(ctx: DashboardContext, req: IncomingMessage, res: 
   }
 }
 
+export const REPORT_DOWNLOAD_PATH = "/reports/download";
+
+/** `GET /reports/download?from=&to=&format=md|csv|json`, or `?run=<runId>&format=` for one night. */
+function handleDownload(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext, query: URLSearchParams): void {
+  const format = query.get("format") ?? "md";
+  if (!isReportFormat(format)) {
+    sendJson(req, res, 400, { error: "format must be md, csv or json" });
+    return;
+  }
+  const run = query.get("run");
+  const parsed = parseRange(query);
+  if (run === null && parsed.error !== null) {
+    sendJson(req, res, 400, { error: parsed.error });
+    return;
+  }
+  const repo = ctx.repo ?? "";
+  const data = run === null ? buildReports(ctx.ledger, repo, parsed.range) : buildReports(ctx.ledger, repo, ALL_RANGE, run);
+  if (run !== null && data.nights.length === 0) {
+    sendJson(req, res, 404, { error: `not found: ${run}` });
+    return;
+  }
+  const file = download(data, format, run === null ? rangeFilename(parsed.range, format) : nightFilename(run, format), run !== null);
+  send(req, res, 200, file.type, JSON_CSP, file.body, { "content-disposition": dispositionOf(file.filename) });
+}
+
 /** Handles one request; exported for tests. */
 export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: ServerResponse, log: (line: string) => void = () => {}): void {
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -458,7 +487,8 @@ export function handleRequest(ctx: DashboardContext, req: IncomingMessage, res: 
     return;
   }
   try {
-    if (path === "/api" || path.startsWith("/api/")) handleApi(req, res, ctx, path, url.searchParams);
+    if (path === REPORT_DOWNLOAD_PATH) handleDownload(req, res, ctx, url.searchParams);
+    else if (path === "/api" || path.startsWith("/api/")) handleApi(req, res, ctx, path, url.searchParams);
     else handlePage(req, res, ctx, path, url.searchParams, log);
   } catch (e) {
     log(`dashboard: ${req.method} ${path} failed: ${e instanceof Error ? e.message : String(e)}`);

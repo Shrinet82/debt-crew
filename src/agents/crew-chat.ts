@@ -28,6 +28,8 @@ import {
 } from "../dashboard/data.js";
 import { appendChatUsage, readChatUsage, type ChatUsageRecord } from "../dashboard/chat-usage.js";
 import { pct } from "../dashboard/html.js";
+import { parseRange } from "../dashboard/range.js";
+import { buildReports } from "../dashboard/reports.js";
 import { buildUnseen } from "../dashboard/seen.js";
 import { buildUsage } from "../dashboard/usage.js";
 import { getItem, type Ledger } from "../ledger/db.js";
@@ -492,8 +494,30 @@ export const GET_UNSEEN_TOOL: ToolSpec = {
   run: (d) => buildUnseen(d.ledger, d.dataDir),
 };
 
+/** Read-only: the range summary of the Reports page and its JSON download. */
+export const GET_REPORT_TOOL: ToolSpec = {
+  name: "get_report",
+  description:
+    "How a stretch of nights went: nights, items tried, kept and kept rate, first-try vs final, PRs, rejected by reason, repairs and estimated cost over IST dates from to to (YYYY-MM-DD, inclusive; both optional, none = all nights). Use for 'how did last week go?'.",
+  properties: {
+    from: { type: "string", description: "First IST date, YYYY-MM-DD." },
+    to: { type: "string", description: "Last IST date, YYYY-MM-DD." },
+  },
+  run: (d, i) => {
+    const q = new URLSearchParams();
+    for (const k of ["from", "to"]) {
+      const v = str(i, k);
+      if (v !== undefined) q.set(k, v);
+    }
+    const parsed = parseRange(q);
+    if (parsed.error !== null) return { error: parsed.error };
+    const data = buildReports(d.ledger, d.repo ?? "", parsed.range);
+    return { range: data.range, summary: data.summary, nights: data.nights.map((n) => ({ runId: n.runId, night: n.night, tried: n.facts.itemsTried, kept: n.facts.itemsKept, costUsd: n.costUsd })) };
+  },
+};
+
 /** Every tool the chat agent can call. */
-const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL];
+const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL, GET_REPORT_TOOL];
 
 /** The tool calls, ids seen and stop reason of one question. */
 class ChatSession {

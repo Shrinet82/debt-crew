@@ -242,6 +242,16 @@ const RANGE = `
 .range input[type=date]{height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
 .range .btn{height:26px;padding:0 8px;font-size:12px}
 .range-chip a{color:var(--fg);font-family:inherit;margin-left:2px}
+.range-select{display:none;height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
+.downloads{display:flex;flex-wrap:wrap;gap:8px}
+pre.report{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:12px}
+@media (max-width:1099px){
+.top{height:auto;min-height:48px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px;row-gap:8px}
+.range{order:3;flex:1 0 100%;margin-left:0}
+.range .seg{display:none}
+.range-select{display:inline-block}
+.range:not([data-custom]) .range-custom{display:none}
+}
 .new-dot{margin-left:auto;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--primary);color:var(--on-primary);font-size:11px;line-height:16px;text-align:center}
 .chip.new{background:var(--primary-tint);border-color:var(--primary-line);color:var(--primary);margin-left:6px}
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;border:1px solid var(--primary-line);border-radius:8px;background:var(--primary-tint)}

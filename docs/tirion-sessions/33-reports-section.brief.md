@@ -42,3 +42,10 @@ Add a **Reports** page to the dashboard sidebar. The user browses the morning re
 `npm run build && npm run typecheck && npm run lint && npx vitest run --maxWorkers=2` all pass.
 
 Stop and report if something blocks you.
+
+## Also fix (layout bug from brief 32, seen at an ~790px wide viewport)
+- The date range control in the topbar overflows: it wraps over the page title, which shows as "Overvi", and its preset row is cut off at the top.
+- **Fix:** at viewport widths under 1100px, move the range control out of the topbar into its own row under the page title. Collapse the presets into a native `<select>` ("Last night / Last 7 days / Last 30 days / All / Custom"), and show the two date inputs only when Custom is chosen.
+- At 1100px and wider it stays in the topbar on one line, and never overlaps the title.
+- The Reports page uses the same control.
+- **Test:** the markup contains both variants, and the CSS has the 1100px rule.

@@ -250,7 +250,7 @@ export function barChart(title: string, bars: readonly Bar[], max?: number): Saf
 }
 
 /** The page's place in the nav; `run` resolves to Live or Runs, `item` and `none` mark no entry. */
-export type NavKey = "overview" | "live" | "runs" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
+export type NavKey = "overview" | "live" | "runs" | "reports" | "run" | "item" | "bench" | "touch" | "ask" | "usage" | "none";
 
 export interface Crumb {
   label: string;
@@ -303,6 +303,7 @@ export function navEntries(liveRunId: string | null, qs = "", unseen = 0): NavEn
     { key: "overview", href: withQuery("/", qs), label: "Overview", icon: "overview" },
     { key: "live", href: liveRunId === null ? null : runHref(liveRunId), label: "Live", icon: "live" },
     { key: "runs", href: withQuery("/runs", qs), label: "Runs", icon: "runs", count: unseen },
+    { key: "reports", href: withQuery("/reports", qs), label: "Reports", icon: "reports" },
     { key: "bench", href: "/bench", label: "Benchmarks", icon: "bench" },
     { key: "touch", href: withQuery("/touch", qs), label: "Touch points", icon: "touch" },
     { key: "ask", href: "/ask", label: "Ask the crew", icon: "ask" },
@@ -343,7 +344,9 @@ export function rangeControl(r: RangeInfo): SafeHtml {
   const custom = html`<span class="range-custom"><input type="date" data-range-from value="${r.from}" aria-label="From date"><input type="date" data-range-to value="${r.to}" aria-label="To date"><button type="button" class="btn${r.custom ? " primary" : ""}" data-range-apply>Custom</button></span>`;
   const chip = r.chip === null ? "" : html`<span class="chip range-chip">${r.chip}<a href="${r.clearHref}" aria-label="Clear the date range" title="Clear">×</a></span>`;
   const note = r.note === null ? "" : html`<span class="small muted" role="status">${r.note}</span>`;
-  return html`<div class="range" role="group" aria-label="Date range"><div class="seg">${presets}</div>${custom}${chip}${note}</div>`;
+  const options = r.presets.map((p) => html`<option value="${p.href}"${p.active ? " selected" : ""}>${p.label}</option>`);
+  const select = html`<select class="range-select" data-range-select aria-label="Date range">${options}<option value="custom"${r.custom ? " selected" : ""}>Custom</option></select>`;
+  return html`<div class="range" role="group" aria-label="Date range"${r.custom ? " data-custom" : ""}><div class="seg">${presets}</div>${select}${custom}${chip}${note}</div>`;
 }
 
 export function layout(parts: PageParts, nav: NavTargets, alive: boolean, nonce: string, shell?: ShellInfo): string {
