@@ -42,6 +42,13 @@ export interface ReportItem {
   linesChanged: number | null;
 }
 
+/** The latest `report_dispatched` event of a night: whether the report was sent to GitHub, and where. */
+export interface DispatchStatus {
+  ok: boolean;
+  repo: string | null;
+  error: string | null;
+}
+
 export interface NightReport {
   runId: string;
   /** The IST date the night started on. */
@@ -50,6 +57,8 @@ export interface NightReport {
   facts: ReportFacts;
   /** The stored summary paragraph, if the reporter kept one. */
   summary: string | null;
+  /** The report's GitHub issue dispatch, or null when none was tried. */
+  dispatch: DispatchStatus | null;
   /** Estimated cost of every agent's calls in the run. */
   costUsd: number;
   items: ReportItem[];
@@ -100,6 +109,28 @@ function storedSummary(ledger: Ledger, runId: string): string | null {
   return null;
 }
 
+/** The dispatch status a night's events show: the latest success, else the latest failure, else null. */
+export function dispatchStatus(ledger: Ledger, runId: string): DispatchStatus | null {
+  const rows = ledger.db
+    .prepare("SELECT detail FROM events WHERE run_id = ? AND type = 'report_dispatched' ORDER BY id DESC")
+    .all(runId) as { detail: string | null }[];
+  const all: DispatchStatus[] = [];
+  for (const row of rows) {
+    try {
+      const d = JSON.parse(row.detail ?? "null") as Record<string, unknown> | null;
+      if (typeof d !== "object" || d === null) continue;
+      all.push({
+        ok: d.ok === true,
+        repo: typeof d.repo === "string" ? d.repo : null,
+        error: typeof d.error === "string" ? d.error : null,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return all.find((s) => s.ok) ?? all[0] ?? null;
+}
+
 const isLiveNight = (r: ItemResult): boolean => isTried(r) && r.benchOf === null;
 
 export function summarize(range: DateRange, nights: readonly NightReport[], results: readonly ItemResult[]): RangeSummary {
@@ -143,6 +174,7 @@ export function buildReports(ledger: Ledger, repo: string, range: DateRange, onl
       run,
       facts: buildFacts(ledger, run.runId, repo),
       summary: storedSummary(ledger, run.runId),
+      dispatch: dispatchStatus(ledger, run.runId),
       costUsd: round6(cost.get(run.runId) ?? 0),
       items: mine.map((r) => {
         const m = metrics.get(metricsKey(r.runId, r.id));

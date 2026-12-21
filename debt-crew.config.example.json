@@ -68,5 +68,12 @@
   },
   "repair": {
     "maxRounds": 1
+  },
+  "notify": {
+    "githubIssue": {
+      "repo": "Shrinet82/debt-crew",
+      "mention": "Shrinet82",
+      "label": "night-report"
+    }
   }
 }

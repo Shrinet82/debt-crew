@@ -1,0 +1,32 @@
+name: night-report
+
+on:
+  repository_dispatch:
+    types: [night-report]
+
+permissions:
+  issues: write
+
+jobs:
+  open-issue:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: ${{ github.event.client_payload.title }}
+      BODY: ${{ github.event.client_payload.body }}
+      RUN_ID: ${{ github.event.client_payload.runId }}
+      MENTION: ${{ vars.NIGHT_REPORT_MENTION || github.repository_owner }}
+    steps:
+      - name: Skip when the report already has an issue
+        id: dedup
+        run: |
+          found=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search "\"$RUN_ID\" in:title,body" --json number --jq 'length')
+          if [ "$found" != "0" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open the issue
+        if: steps.dedup.outputs.skip != 'true'
+        run: |
+          gh label create night-report --repo "$GITHUB_REPOSITORY" --color 0e8a16 --description "Nightly crew report" || true
+          printf '@%s, here is the report for %s.\n\n%s\n' "$MENTION" "$RUN_ID" "$BODY" > body.md
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md --label night-report
