@@ -29,12 +29,14 @@ Make installation one command. `npx debt-crew setup` checks the machine, asks a 
       - Sonar org and project key;
       - night window start and drain-by (`HH:MM`, validated);
       - fixer runs per night, Tirion profile and model;
-      - agent model and chat model (defaults Nova Lite and Nova Pro).
+      - agent model and chat model (defaults Nova Lite and Nova Pro);
+      - **night report email:** the GitHub username to @mention (default: the owner of the crew repo, which comes from `git remote get-url origin`). This writes the `notify.githubIssue` block (`repo` = the crew repo, `mention`, `label: night-report`). The report is emailed through a GitHub issue opened by `.github/workflows/night-report.yml`.
    3. **Secrets:**
       - hidden input for `GITHUB_TOKEN` and `SONAR_TOKEN`; the AWS profile name or keys; optional Discord webhook. Keep existing `.env` values when the user presses Enter.
       - **Validate each live** with a short timeout:
         - GitHub: `GET /repos/<repo>` succeeds and has push permission;
         - Sonar: the project key exists in the org;
+        - GitHub, crew repo: the token can send `repository_dispatch` to the crew repo (needs Contents: write). Check with a `GET /repos/<crew repo>` and report the fine-grained token fix hint if a later dispatch test fails;
         - Bedrock: one minimal call to the agent model;
         - Discord: only check the URL shape, and send nothing.
       - **Never print, log or echo a secret value,** even in errors. Redact with the existing redaction helpers.

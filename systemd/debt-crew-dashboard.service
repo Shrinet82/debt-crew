@@ -1,0 +1,14 @@
+[Unit]
+Description=Debt Crew dashboard
+
+[Service]
+Type=simple
+WorkingDirectory=%h/debt-crew
+EnvironmentFile=%h/debt-crew/.env
+Environment=PATH=/usr/bin:/bin:%h/.local/bin
+ExecStart=/usr/bin/node dist/cli/dashboard.js --config %h/.debt-crew-work/debt-crew.config.json --port 8787
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
