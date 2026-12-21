@@ -135,7 +135,7 @@ export function usagePage(u: Usage, query = ""): PageParts {
     "usage",
     html`${pageHead(html`<h1>Agents and usage</h1>`, meta, segmented("/usage", u.scope))}
 ${kpis(u)}
-${panel("Per agent", table(AGENT_COLUMNS, u.agents), "", "card grow min200")}
+${panel("Per agent", table(AGENT_COLUMNS, u.agents))}
 <div class="row2 grow min200">${panel("Tokens per run", tokensChart(u.runs), TOKEN_LEGEND)}${panel("Tokens per attempt", attemptsPlot(u.attempts))}</div>
 <div class="row2 grow min200">${panel("Cost per kept fix", costChart(u.runs), legend([["solid", "estimated cost ÷ kept fixes"]]))}${panel(
       "Fixer budget per run",

@@ -336,7 +336,10 @@ export function listRuns(ledger: Ledger): RunRow[] {
 
 export interface RunDetail {
   run: RunRow;
+  /** The items the run worked, then the live items it scouted and never worked; bench copies it did not work are left out. */
   items: (ItemResult & { prUrl: string | null })[];
+  /** Live items the run scouted but never worked (also the tail of `items`). */
+  scouted: ClosedOutItem[];
   /** Items the run only closed out (attempt 0), never worked. */
   closedOut: ClosedOutItem[];
 }
@@ -348,8 +351,10 @@ export interface ClosedOutItem {
   benchOf: string | null;
 }
 
-function closedOutItems(ledger: Ledger, runId: string, worked: readonly { id: string }[]): ClosedOutItem[] {
-  const skip = new Set(worked.map((w) => w.id));
+const asClosedOut = (i: { id: string; ruleKey: string; file: string; benchOf: string | null }): ClosedOutItem => ({ id: i.id, ruleKey: i.ruleKey, file: i.file, benchOf: i.benchOf });
+
+function closedOutItems(ledger: Ledger, runId: string, listed: readonly { id: string }[]): ClosedOutItem[] {
+  const skip = new Set(listed.map((w) => w.id));
   const byId = new Map(loadSources(ledger).items.map((i) => [i.id, i]));
   return closedInRun(ledger, runId).flatMap((id) => {
     const item = byId.get(id);
@@ -360,10 +365,14 @@ function closedOutItems(ledger: Ledger, runId: string, worked: readonly { id: st
 export function getRunDetail(ledger: Ledger, runId: string, repo: string | null): RunDetail | null {
   const run = readRuns(ledger, runId)[0];
   if (!run) return null;
-  const items = listItemResults(ledger, { runId });
+  const all = listItemResults(ledger, { runId });
+  const worked = all.filter(isTried);
+  const scouted = all.filter((r) => !isTried(r) && r.benchOf === null);
+  const items = [...worked, ...scouted];
   return {
     run: toRunRow(run, listRunActivity(ledger, runId).get(runId), items),
     items: items.map((r) => ({ ...r, prUrl: r.prNumber === null ? null : prUrl(repo, r.prNumber) })),
+    scouted: scouted.map(asClosedOut),
     closedOut: closedOutItems(ledger, runId, items),
   };
 }

@@ -195,6 +195,14 @@ th .sorter:hover{color:var(--fg)}th[aria-sort="ascending"] .sorter::after{conten
 th.num .sorter{flex-direction:row-reverse}
 tr[hidden],tbody[hidden]{display:none}
 .pscroll{min-width:0}.pscroll:focus-visible{outline-offset:-2px}
+.flow{flex:none;display:flex;flex-direction:column;gap:20px}
+.flow>.min220{min-height:220px}
+.kept-list{display:flex;flex-direction:column;min-height:360px;max-height:520px}
+.kept-list>.card-head{flex:none}.kept-list>.pscroll{flex:1 1 auto;min-height:0;overflow:auto}
+.kept-list thead th{position:sticky;top:0;z-index:1}
+.path{display:inline-flex;max-width:min(100%,44ch);min-width:0;vertical-align:bottom;white-space:nowrap;font-size:12px}
+.path .dir{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;color:var(--muted)}
+.path .base{flex:none;color:var(--fg)}
 .card.more::after{content:"";position:absolute;left:1px;right:1px;bottom:1px;height:32px;border-radius:0 0 8px 8px;pointer-events:none;box-shadow:inset 0 -28px 20px -20px var(--bg)}
 .row2,.row3,.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:20px}
 .col{display:flex;flex-direction:column;gap:20px;min-width:0}
@@ -210,11 +218,11 @@ ${FIT_MEDIA}{
 .content{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column}
 .fit{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:20px}
 .fit>*{flex:none;min-height:0}.fit>.grow{flex:1 1 0}.fit>.grow2{flex:1.5 1 0}
-.fit>.min200{min-height:200px}.fit>.min220{min-height:220px}.fit>.min240{min-height:240px}
 .closed-out>summary{cursor:pointer;font-weight:600}
 .row2 .dotplot li{grid-template-columns:72px minmax(0,1fr) 112px}
 .fit .card{position:relative;display:flex;flex-direction:column;min-height:0}
 .fit .card>.card-head{flex:none}
+	.fit>.min200{min-height:200px}.fit>.min220{min-height:220px}.fit>.min240{min-height:240px}
 .card>.pscroll{flex:1 1 auto;min-height:0;overflow:auto}
 .pscroll .scroll{overflow:visible}
 .pscroll thead th{position:sticky;top:0;z-index:1}

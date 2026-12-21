@@ -16,7 +16,7 @@ import type {
   TouchPoints,
   TouchRow,
 } from "./data.js";
-import { EMPTY_USAGE, metricsKey, rate } from "./data.js";
+import { EMPTY_USAGE, isTried, metricsKey, rate } from "./data.js";
 import {
   attr,
   badge,
@@ -50,6 +50,7 @@ import {
   col,
   DASH,
   fit,
+  flow,
   kpi,
   listPanel,
   liveAttrs,
@@ -296,7 +297,7 @@ export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras:
     "No rejections.",
   );
   const files = hbars(
-    touch.files.slice(0, TOP_FILES).map((f) => ({ label: pathText(f.key, 48), segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
+    touch.files.slice(0, TOP_FILES).map((f) => ({ label: pathText(f.key), segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
     "Nothing touched yet.",
   );
   const summary = night === null ? "" : html`<p class="summary">${link(runHref(night.detail.run.runId), nightLine(night.detail.run, going))}</p>`;
@@ -309,13 +310,13 @@ export function homePage(o: Overview, now: NowPanel, touch: TouchPoints, extras:
     query: extras.query ?? "",
     empty: "No fixes kept yet.",
     searchLabel: "Search kept fixes by item, rule, file or PR",
-    cls: "card grow2 min240",
+    cls: "card kept-list",
   });
-  const body = fit(
+  const body = flow(
     "overview",
     html`${pageHead(html`<h1>Overview</h1>`, html`${summary}${scopeLine(o)}`, segmented("/", o.scope))}
 ${lead}
-<div class="row3 grow min220">${panel("Why fixes were rejected", reasons)}${panel("Most touched files", files, KEPT_REJECTED)}${experiments(extras.bench)}</div>
+<div class="row3 min220">${panel("Why fixes were rejected", reasons)}${panel("Most touched files", files, KEPT_REJECTED)}${experiments(extras.bench)}</div>
 ${kept}`,
   );
   return { title: "Overview", active: "overview", body };
@@ -381,7 +382,8 @@ function nowCard(now: NowPanel): SafeHtml {
 type RunItem = RunDetail["items"][number];
 
 /** The run's items as a searchable list with their time to fix, tokens, cost and lines changed. */
-function itemsPanel(d: RunDetail, extras: RunExtras): SafeHtml {
+function itemsPanel(detail: RunDetail, extras: RunExtras): SafeHtml {
+  const d = { ...detail, items: detail.items.filter(isTried) };
   const runStart = Date.parse(d.run.startedUtc);
   const took = (i: RunItem): number | null => {
     const t = extras.timings.get(i.id);
@@ -420,10 +422,10 @@ const CLOSED_OUT_COLUMNS: Column<ClosedOutItem>[] = [
   col("file", (i) => pathText(i.file), (i) => i.file),
 ];
 
-/** Items the run only closed out, collapsed by default; empty when there are none. */
-function closedOutPanel(items: readonly ClosedOutItem[]): SafeHtml | "" {
+/** Items listed apart from the worked ones, collapsed by default; empty when there are none. */
+function collapsedItems(id: string, title: string, items: readonly ClosedOutItem[]): SafeHtml | "" {
   if (items.length === 0) return "";
-  return html`<details class="card closed-out" id="closed-out"><summary>Closed out in this run (${items.length})</summary>${table(CLOSED_OUT_COLUMNS, items, "None.")}</details>`;
+  return html`<details class="card closed-out" id="${id}"><summary>${title} (${items.length})</summary>${table(CLOSED_OUT_COLUMNS, items, "None.")}</details>`;
 }
 
 export function runPage(d: RunDetail, extras: RunExtras = { now: null, timings: new Map(), events: [], latestItemId: null }): PageParts {
@@ -438,7 +440,8 @@ export function runPage(d: RunDetail, extras: RunExtras = { now: null, timings: 
     html`${pageHead(html`<h1 class="mono">${r.runId}</h1>`, meta, html`${latest}${askButton(`What happened in run ${r.runId}?`)}`)}
 ${going && extras.now !== null ? nowCard(extras.now) : ""}
 <div class="duo grow">${itemsPanel(d, extras)}${panel("Recent events", eventFeed(extras.events, { runId: r.runId }))}</div>
-	${closedOutPanel(d.closedOut)}`,
+${collapsedItems("scouted", "Scouted, not tried", d.scouted)}
+${collapsedItems("closed-out", "Closed out in this run", d.closedOut)}`,
   );
   return { title: `Run ${r.runId}`, active: "run", runId: r.runId, crumbs: [{ label: "Runs", href: "/runs" }, { label: r.runId }], body };
 }
@@ -505,7 +508,7 @@ export function itemPage(d: ItemDetail): PageParts {
   const o = d.original;
   const last = d.attempts.findLast((a) => a.verdict !== null);
   const worked = [...new Set(d.attempts.flatMap((a) => (a.runId === null ? [] : [a.runId])))];
-  const meta = html`${verdictBadge(last?.verdict ?? null, last?.attempt ?? d.attempts.length)}<code>${i.ruleKey}</code>${pathText(i.file, 60)}`;
+  const meta = html`${verdictBadge(last?.verdict ?? null, last?.attempt ?? d.attempts.length)}<code>${i.ruleKey}</code>${pathText(i.file)}`;
   const facts = html`<dl class="facts">
 <dt>Rule</dt><dd><code>${i.ruleKey}</code></dd><dt>File</dt><dd>${i.file}</dd>
 <dt>Issue keys</dt><dd>${i.issueKeys.length === 0 ? "–" : i.issueKeys.join(", ")}</dd>
@@ -631,13 +634,13 @@ const touchColumns = (head: string, key: (k: string) => unknown): Column<TouchRo
 export function touchPage(t: TouchPoints, query = ""): PageParts {
   const scope = t.scope === "live" ? "live runs" : "live and bench runs";
   const dirs = hbars(
-    t.directories.map((f) => ({ label: pathText(f.key, 36), title: f.key, segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
+    t.directories.map((f) => ({ label: pathText(f.key), title: f.key, segments: keptRejected(f), note: `${f.kept} / ${f.tried}` })),
     "Nothing touched yet.",
   );
   const files = listPanel({
     id: "files",
     title: "Files",
-    columns: touchColumns("file", (k) => pathText(k, 56)),
+    columns: touchColumns("file", (k) => pathText(k)),
     sections: [{ rows: t.files }],
     text: (f) => searchText(f.key),
     query,

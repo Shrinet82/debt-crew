@@ -64,6 +64,9 @@ export const panel = (title: string, body: SafeHtml, aside: SafeHtml | string = 
 /** The page body in the viewport-filling layout; `kind` names its arrangement. */
 export const fit = (kind: string, body: SafeHtml): SafeHtml => html`<div class="fit f-${kind}">${body}</div>`;
 
+/** The page body in normal flow, for a page with too much to fit one screen; its long lists keep their own inner scroll. */
+export const flow = (kind: string, body: SafeHtml): SafeHtml => html`<div class="flow f-${kind}">${body}</div>`;
+
 /** A figure with a table beside it when both fit on one line, else under it. */
 export const split = (figure: SafeHtml, side: SafeHtml): SafeHtml => html`<div class="split">${figure}<div class="split-side">${side}</div></div>`;
 

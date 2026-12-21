@@ -8,8 +8,21 @@ export function middle(text: string, max = 40): string {
   return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`;
 }
 
-/** A path in mono, cut in the middle, with the whole path as a tooltip. */
-export const pathText = (path: string, max = 40): SafeHtml => html`<span class="mono trunc" title="${path}">${middle(path, max)}</span>`;
+/** A path as its directory and base name: `dir` is everything up to and including the last slash. */
+export function splitPath(path: string): { dir: string; base: string } {
+  const at = path.lastIndexOf("/");
+  return { dir: path.slice(0, at + 1), base: path.slice(at + 1) };
+}
+
+/**
+ * A path in mono: the base name in the text colour, its directory muted before it. When the cell is too
+ * narrow the directory is cut first, at its start; the base name is never cut. The whole path is the tooltip.
+ */
+export function pathText(path: string): SafeHtml {
+  const { dir, base } = splitPath(path);
+  const head = dir === "" ? "" : html`<span class="dir"><bdi>${dir}</bdi></span>`;
+  return html`<span class="path mono" title="${path}">${head}<span class="base">${base}</span></span>`;
+}
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
