@@ -16,6 +16,11 @@ export function renderReport(facts: ReportFacts, summary: string | null): string
       `${facts.exitedCleanly ? "It exited cleanly." : "It did not exit cleanly."}\n`,
   );
   out.push(section("Summary", [summary ?? "Summary unavailable."]));
+  if (facts.paced) {
+    out.push(
+      `Paced run: the crew waited ${facts.paced.minutes} minutes between issues by configuration (${facts.paced.waits} waits).\n`,
+    );
+  }
   out.push(
     section(
       "Kept pull requests",

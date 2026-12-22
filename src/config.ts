@@ -36,6 +36,7 @@ export const configSchema = z.object({
     .object({
       start: hhmm.default("23:30"),
       drainBy: hhmm.default("06:25"),
+      minutesBetweenItems: z.number().min(0).max(60).optional(),
     })
     .default({ start: "23:30", drainBy: "06:25" }),
   tirion: z.object({

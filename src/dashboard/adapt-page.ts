@@ -4,7 +4,8 @@ import { badge, html, link, table, time, type Column, type PageParts, type SafeH
 import { col, fit, num, pageHead, panel } from "./parts.js";
 import { intervalBar } from "./viz.js";
 
-export const ADAPT_EXPLAINER = "The crew changes how it works only when a pre-registered benchmark shows the change helps.";
+export const ADAPT_EXPLAINER = "The crew changes how it works only when a benchmark passes a fixed rule.";
+export const REPAIR_LATE_RULE_NOTE = "Rule set after this benchmark was seen; later runs test it.";
 
 const KIND_NAMES: Readonly<Record<Adaptation["kind"], string>> = {
   lessons: "lessons",
@@ -39,7 +40,11 @@ const COLUMNS: Column<Adaptation>[] = [
   col("name", (a) => a.name),
   col("status", statusChip, (a) => a.status),
   col("evidence", (a) => (a.evidenceLabel === null ? "-" : link("/bench", a.evidenceLabel)), (a) => a.evidenceLabel ?? ""),
-  col("verdict", (a) => a.verdict ?? a.note ?? "-"),
+  col("verdict", (a) =>
+    a.kind === "repair" && a.evidenceLabel === "repair1"
+      ? html`${a.verdict ?? a.note ?? "-"}<br><span class="small muted">${REPAIR_LATE_RULE_NOTE}</span>`
+      : (a.verdict ?? a.note ?? "-"),
+  ),
   num("effect", effectText),
   col("95% interval", intervalCell),
   num("n", (a) => a.n ?? "-", (a) => a.n ?? -1),

@@ -16,7 +16,8 @@
   },
   "window": {
     "start": "23:30",
-    "drainBy": "06:25"
+    "drainBy": "06:25",
+    "minutesBetweenItems": 0
   },
   "tirion": {
     "bin": "/usr/local/bin/tirion",

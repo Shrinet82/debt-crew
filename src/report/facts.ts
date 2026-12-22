@@ -101,6 +101,8 @@ export interface ReportFacts {
   memoryExamplesShown: number;
   humanDecisions: number;
   downSinceIst: string | null;
+  /** Present only when the run was configured to wait between issues. */
+  paced?: { minutes: number; waits: number };
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -183,6 +185,13 @@ function tallyRunItems(ledger: Ledger, runId: string, repo: string): ItemTally {
     }
   }
   return t;
+}
+
+function pacedFacts(events: LedgerEvent[]): { paced?: { minutes: number; waits: number } } {
+  const on = events.some((e) => e.type === "process_started" && num(obj(e.detail).minutesBetweenItems) > 0);
+  const waits = events.filter((e) => e.type === "paced_wait");
+  const total = waits.reduce((sum, e) => sum + num(obj(e.detail).minutes), 0);
+  return on || waits.length > 0 ? { paced: { minutes: Math.round(total * 10) / 10, waits: waits.length } } : {};
 }
 
 /** Seconds the fixer step took over the attempts the run worked on. */
@@ -273,5 +282,6 @@ export function buildFacts(ledger: Ledger, runId: string, repo: string, nowIso?:
     memoryExamplesShown: examples,
     humanDecisions: events.filter((e) => e.type === "human_decision").length,
     downSinceIst: downSince === null ? null : toIst(downSince),
+    ...pacedFacts(events),
   };
 }

@@ -294,7 +294,13 @@ export async function runNight(options: NightOptions): Promise<number> {
   recordEvent(ledger, {
     runId,
     type: "process_started",
-    detail: { pid: process.pid, tirionVersion: firstLine(version), repairRounds, hint },
+    detail: {
+      pid: process.pid,
+      tirionVersion: firstLine(version),
+      repairRounds,
+      hint,
+      minutesBetweenItems: config.window.minutesBetweenItems ?? 0,
+    },
   });
   let inFlight: string | null = null;
   stopHeartbeat = startHeartbeat(
@@ -352,7 +358,23 @@ export async function runNight(options: NightOptions): Promise<number> {
     const deps = createRealDeps(crew);
     const closed = new Set(closedInRun(ledger, runId));
     const startedLate = window.drainBy !== null && now() >= window.drainBy;
+    const pauseBetweenItems = async (): Promise<void> => {
+      const minutes = config.window.minutesBetweenItems ?? 0;
+      if (minutes <= 0) return;
+      const configuredMs = minutes * 60_000;
+      const waitMs =
+        window.attemptCutoff === null ? configuredMs : Math.min(configuredMs, window.attemptCutoff.getTime() - nowMs());
+      if (waitMs <= 0) return;
+      recordEvent(ledger, {
+        runId,
+        type: "paced_wait",
+        detail: { minutes: waitMs / 60_000, reason: "configured pause between issues" },
+      });
+      await sleep(waitMs);
+    };
     let firstPass = true;
+    // Set after a closeout; the wait happens only once there is a next item to start.
+    let pauseDue = false;
     for (;;) {
       const afterDrain = window.drainBy !== null && now() >= window.drainBy;
       if (afterDrain && !(firstPass && startedLate)) break;
@@ -367,6 +389,12 @@ export async function runNight(options: NightOptions): Promise<number> {
       const item = nextItem(ledger, pausedNow().map((p) => p.ruleKey));
       const fixerOpen = fixerAvailable(ledger, runId, config.tirion.runsPerNight);
       if (item && (item.status === "claimed" || (canStart && fixerOpen))) {
+        if (pauseDue && item.status !== "claimed") {
+          pauseDue = false;
+          await pauseBetweenItems();
+          // The window may have closed during the wait, so decide again.
+          continue;
+        }
         inFlight = item.id;
         try {
           const crashed = listOutcomes(ledger, item.id).some((o) => o.reasonCode === "CRASH_LOOP");
@@ -389,6 +417,7 @@ export async function runNight(options: NightOptions): Promise<number> {
         }
         closed.add(item.id);
         if (startedLate) break;
+        pauseDue = kind !== "demo";
         continue;
       }
       if (item && !(canStart && !fixerOpen)) {
