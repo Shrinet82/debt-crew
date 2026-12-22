@@ -15,6 +15,14 @@ export function isHintName(name: unknown): name is HintName {
   return typeof name === "string" && Object.prototype.hasOwnProperty.call(HINTS, name);
 }
 
+const CREW_NAME = /^crew-([1-9]\d*)$/;
+
+/** The number of a crew-written hint name `crew-<n>`, or null. Its text lives in the ledger. */
+export function crewNumber(name: unknown): number | null {
+  const found = typeof name === "string" ? CREW_NAME.exec(name) : null;
+  return found ? Number(found[1]) : null;
+}
+
 /** The text of a named hint; an unknown name reads as the baseline. */
 export function hintText(name: string | undefined): string {
   return isHintName(name) ? HINTS[name] : HINTS[DEFAULT_HINT];

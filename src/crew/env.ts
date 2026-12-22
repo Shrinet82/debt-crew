@@ -33,8 +33,10 @@ export interface CrewEnv {
   withMemory?: boolean;
   /** Hint a night's fixer prompts use; baseline when unset. */
   hint?: string;
-  /** Hint compare bench: the with arm uses this hint, the without arm the baseline. */
+  /** Hint compare bench: the with arm uses this hint, the without arm `againstHint`. */
   compareHint?: string;
+  /** Hint of the without arm in a hint compare bench; baseline when unset. */
+  againstHint?: string;
   agentModel?: ModelProvider;
   window?: { drainBy: Date | null; attemptCutoff: Date | null };
 }

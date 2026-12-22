@@ -2,6 +2,7 @@ import {
   copyId,
   benchRunId,
   readBenchConfig,
+  readBenchAgainst,
   readBenchHint,
   readBenchKind,
   readBenchRepair,
@@ -29,8 +30,10 @@ export interface CheckpointReport {
   snapshot: MemorySnapshot;
   set: string;
   lessons: string | null;
-  /** The hint variant of the with arm in a hint compare run (the without arm uses the baseline), else null. */
+  /** The hint variant of the with arm in a hint compare run else null. */
   hint?: string | null;
+  /** The hint of the without arm in a hint compare run; baseline when unset. */
+  against?: string | null;
   /** Lesson ids shown in the with arm, per item. */
   lessonsShown: Record<string, string[]>;
   /** Repair rounds of the run, or null when the run did not store them. */
@@ -139,6 +142,7 @@ export function buildCheckpoint(ledger: Ledger, label: string): CheckpointReport
     set: config.set,
     lessons: config.lessons,
     hint: readBenchHint(ledger, label),
+    against: readBenchAgainst(ledger, label),
     lessonsShown: readLessonsShown(ledger, label, config.set),
     repair: readBenchRepair(ledger, label),
     attempts: readAttempts(ledger, label, config.set),
@@ -177,14 +181,16 @@ export function formatRepair(rounds: number | null | undefined): string {
 export function formatReport(report: CheckpointReport): string {
   const { stats, snapshot } = report;
   const hint = report.hint ?? null;
-  const names = hint === null ? { win: "memory", withArm: "with memory", withoutArm: "without memory" } : { win: `hint ${hint}`, withArm: `hint ${hint}`, withoutArm: "baseline" };
+  const against = report.against ?? "baseline";
+  const other = against === "baseline" ? against : `hint ${against}`;
+  const names = hint === null ? { win: "memory", withArm: "with memory", withoutArm: "without memory" } : { win: `hint ${hint}`, withArm: `hint ${hint}`, withoutArm: other };
   const lines = [
     `# Benchmark: ${report.label}`,
     "",
     `Verdict: **${stats.verdict}**`,
     "",
     `Set: ${report.set}`,
-    ...(hint === null ? [] : [`Compare: hint ${hint} (with) vs baseline (without)`]),
+    ...(hint === null ? [] : [`Compare: hint ${hint} (with) vs ${other} (without)`]),
     `Lessons: ${report.lessons ?? "n/a"}`,
     `Repair: ${formatRepair(report.repair)}`,
     "",
@@ -208,7 +214,7 @@ export function formatReport(report: CheckpointReport): string {
     "",
     hint === null
       ? "| item | with | without | reasons (with / without) | lessons shown | attempts (with / without) |"
-      : `| item | hint ${hint} | baseline | reasons (hint ${hint} / baseline) | lessons shown | attempts (hint ${hint} / baseline) |`,
+      : `| item | hint ${hint} | ${other} | reasons (hint ${hint} / ${other}) | lessons shown | attempts (hint ${hint} / ${other}) |`,
     "| --- | --- | --- | --- | --- | --- |",
     ...report.pairs.map(
       (p) =>

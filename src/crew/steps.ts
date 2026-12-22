@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildFixerPrompt, changedLines, type RetryInput, type SimilarExample } from "../agents/fixer-prompt.js";
+import { resolveHint } from "../adapt/effective.js";
 import { DEFAULT_HINT } from "../agents/hints.js";
 import { runTirion, type TirionRun } from "../agents/tirion-runner.js";
 import {
@@ -254,7 +255,10 @@ export function createRealDeps(env: CrewEnv): AttemptDeps {
       similar,
       lessons: getLessonsByIds(ctx.ledger, stored.lessonIds ?? []).map((l) => l.text),
       withMemory: stored.withMemory,
-      hint: env.compareHint === undefined ? env.hint : row.benchArm === "with" ? env.compareHint : DEFAULT_HINT,
+      guidance: resolveHint(
+        ctx.ledger,
+        env.compareHint === undefined ? env.hint : row.benchArm === "with" ? env.compareHint : (env.againstHint ?? DEFAULT_HINT),
+      ).text,
       item: { rule: row.ruleKey, file: row.file },
       issues: issues.map(toSonarIssue),
       fileExcerpt: numberedExcerpt(content, issues.map((i) => i.line)),

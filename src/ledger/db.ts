@@ -743,6 +743,37 @@ export function listRejectedItems(ledger: Ledger, skippedReason: string): string
   return rows.map((r) => r.id);
 }
 
+export interface LiveLastAttempt {
+  itemId: string;
+  attempt: number;
+  verdict: string;
+  reasonCode: string | null;
+  ruleKey: string;
+  file: string;
+  diff: string | null;
+}
+
+/**
+ * The last attempt of each live item (no bench copy, not reserved for a benchmark, no chaos or demo run),
+ * most recent first.
+ */
+export function listLiveLastAttempts(ledger: Ledger): LiveLastAttempt[] {
+  return ledger.db
+    .prepare(
+      `SELECT o.item_id AS itemId, o.attempt AS attempt, o.verdict AS verdict, o.reason_code AS reasonCode,
+              i.rule_key AS ruleKey, i.file AS file, o.diff AS diff
+       FROM outcomes o JOIN items i ON i.id = o.item_id
+       WHERE i.bench_of IS NULL
+         AND i.id NOT IN (SELECT item_id FROM benchmark_items)
+         AND i.id NOT IN (SELECT item_id FROM benchmark_sets)
+         AND COALESCE(o.run_id, i.run_id) NOT LIKE 'chaos-%'
+         AND COALESCE(o.run_id, i.run_id) NOT LIKE 'demo-%'
+         AND o.attempt = (SELECT MAX(l.attempt) FROM outcomes l WHERE l.item_id = o.item_id AND l.attempt >= 1)
+       ORDER BY COALESCE(o.created_utc, '') DESC, o.rowid DESC`,
+    )
+    .all() as LiveLastAttempt[];
+}
+
 export interface RejectedLiveItem {
   id: string;
   ruleKey: string;

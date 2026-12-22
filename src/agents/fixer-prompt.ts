@@ -42,6 +42,8 @@ export interface FixerPromptInput {
   withMemory?: boolean;
   /** Name of the regex hint, see `hints.ts`; defaults to `baseline`. */
   hint?: string | undefined;
+  /** Resolved text of the hint, see `resolveHint`; wins over `hint`. */
+  guidance?: string | undefined;
   similar?: SimilarExample[];
   lessons?: string[];
   examples?: { outcome: "merged" | "rejected"; diff: string }[];
@@ -97,7 +99,7 @@ export function buildFixerPrompt(input: FixerPromptInput): string {
     "## Task",
     "",
     "The SonarQube finding is the target. Change the code so SonarQube no longer reports this issue, while keeping behaviour the same. Do not argue that the finding is a false positive.",
-    hintText(input.hint),
+    input.guidance ?? hintText(input.hint),
   );
   if (input.lessons && input.lessons.length > 0 && input.withMemory !== false) {
     out.push("", "## Lessons from past failures", "");
