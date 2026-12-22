@@ -16,6 +16,8 @@ const str = z.string().min(1);
 
 export const MAX_REPAIR_ROUNDS = 2;
 
+export const IMPROVE_DEFAULTS = { enabled: false, testItems: 16, maxMinutes: 150, maxLaunches: 40 } as const;
+
 export const configSchema = z.object({
   workDir: z.string().default("~/.debt-crew-work"),
   target: z.object({
@@ -100,6 +102,15 @@ export const configSchema = z.object({
       requireAdoption: z.boolean().optional(),
     })
     .default({ maxRounds: 1 }),
+  /** The self-improvement cycle; absent means disabled. */
+  improve: z
+    .object({
+      enabled: z.boolean().default(IMPROVE_DEFAULTS.enabled),
+      testItems: z.number().int().positive().default(IMPROVE_DEFAULTS.testItems),
+      maxMinutes: z.number().int().positive().default(IMPROVE_DEFAULTS.maxMinutes),
+      maxLaunches: z.number().int().positive().default(IMPROVE_DEFAULTS.maxLaunches),
+    })
+    .optional(),
   notify: z
     .object({
       githubIssue: z

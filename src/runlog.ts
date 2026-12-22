@@ -16,6 +16,7 @@ const KIND_LINES: ReadonlyArray<readonly [string, string]> = [
   ["test-", "test run"],
   ["chaos-", "declared chaos run"],
   ["demo-", "demo run"],
+  ["improve-", "self-improvement cycle"],
 ];
 
 export function readmeLine(runId: string): string {

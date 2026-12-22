@@ -1,0 +1,8 @@
+[Unit]
+Description=Run the Debt Crew self-improvement cycle
+
+[Timer]
+OnCalendar=*-*-* 06:50:00 Asia/Kolkata
+
+[Install]
+WantedBy=timers.target

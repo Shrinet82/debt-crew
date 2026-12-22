@@ -26,6 +26,7 @@ import {
   type ItemResult,
   type Scope,
 } from "../dashboard/data.js";
+import { listCycles, outcomeText, verdictSentence } from "../adapt/cycles.js";
 import { appendChatUsage, readChatUsage, type ChatUsageRecord } from "../dashboard/chat-usage.js";
 import { pct } from "../dashboard/html.js";
 import { parseRange } from "../dashboard/range.js";
@@ -521,8 +522,11 @@ export const GET_REPORT_TOOL: ToolSpec = {
 export const GET_ADAPTATIONS_TOOL: ToolSpec = {
   name: "get_adaptations",
   description:
-    "How the crew changes itself: every adaptation (lessons, repair loop, prompt hint), newest first, with status (candidate, adopted, rejected, retired), the benchmark label that is its evidence, verdict, effect, 95% interval and n. Use for whether a change was adopted and why.",
-  run: (d) => ({ rows: listAdaptations(d.ledger) }),
+    "How the crew changes itself: every adaptation (lessons, repair loop, prompt hint), newest first, with status (candidate, adopted, rejected, retired), the benchmark label that is its evidence, verdict, effect, 95% interval and n; and every self-improvement cycle (the guidance it wrote and compared, its outcome, test numbers, train and test items). Use for whether a change was adopted and why.",
+  run: (d) => ({
+    rows: listAdaptations(d.ledger),
+    cycles: listCycles(d.ledger).map((c) => ({ ...c, outcome: outcomeText(c), summary: verdictSentence(c) })),
+  }),
 };
 
 const AGENT_TOOLS: readonly ToolSpec[] = [...CHAT_TOOLS, GET_USAGE_TOOL, GET_UNSEEN_TOOL, GET_REPORT_TOOL, GET_ADAPTATIONS_TOOL];

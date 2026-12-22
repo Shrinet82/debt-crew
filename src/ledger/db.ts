@@ -774,6 +774,58 @@ export function listLiveLastAttempts(ledger: Ledger): LiveLastAttempt[] {
     .all() as LiveLastAttempt[];
 }
 
+export interface TestCandidate {
+  id: string;
+  ruleKey: string;
+  file: string;
+  issueKeys: string[];
+}
+
+/**
+ * Finished live items a guidance test may use, most recently finished first: kept or rejected, with a base
+ * commit, no bench copy, no chaos or demo run, and not reserved for a benchmark. The sets of earlier
+ * guidance tests (`improve-<n>`) do not count as reserved.
+ */
+export function listTestCandidates(ledger: Ledger): TestCandidate[] {
+  const rows = ledger.db
+    .prepare(
+      `SELECT i.id, i.rule_key, i.file, i.issue_keys
+       FROM outcomes o JOIN items i ON i.id = o.item_id
+       WHERE i.bench_of IS NULL AND i.status IN ('kept', 'rejected') AND i.base_sha IS NOT NULL
+         AND i.id NOT IN (SELECT item_id FROM benchmark_items)
+         AND i.id NOT IN (SELECT item_id FROM benchmark_sets WHERE set_name NOT LIKE 'improve-%')
+         AND COALESCE(o.run_id, i.run_id) NOT LIKE 'chaos-%'
+         AND COALESCE(o.run_id, i.run_id) NOT LIKE 'demo-%'
+         AND o.attempt = (SELECT MAX(l.attempt) FROM outcomes l WHERE l.item_id = o.item_id AND l.attempt >= 1)
+       ORDER BY COALESCE(o.created_utc, '') DESC, o.rowid DESC`,
+    )
+    .all() as { id: string; rule_key: string; file: string; issue_keys: string }[];
+  return rows.map((r) => ({ id: r.id, ruleKey: r.rule_key, file: r.file, issueKeys: JSON.parse(r.issue_keys) as string[] }));
+}
+
+/** The time the first fixer of any of the items started, or null when none has. */
+export function firstFixerStart(ledger: Ledger, itemIds: readonly string[]): string | null {
+  const row = ledger.db
+    .prepare(
+      "SELECT MIN(first_started_utc) AS first FROM steps WHERE step = 'fixed' AND item_id IN (SELECT value FROM json_each(?))",
+    )
+    .get(JSON.stringify(itemIds)) as { first: string | null };
+  return row.first;
+}
+
+/** The events of every self-improvement cycle run, oldest first. */
+export function listCycleEvents(ledger: Ledger): LedgerEvent[] {
+  const rows = ledger.db
+    .prepare("SELECT * FROM events WHERE run_id LIKE 'improve-%' AND type LIKE 'improve~_%' ESCAPE '~' ORDER BY id")
+    .all() as RawEvent[];
+  return rows.map(toEvent);
+}
+
+/** Lets a run that is started again use the fixer, after an earlier invocation stopped it. */
+export function resumeFixer(ledger: Ledger, runId: string): void {
+  ledger.db.prepare("UPDATE fixer_state SET stopped_reason = NULL WHERE run_id = ?").run(runId);
+}
+
 export interface RejectedLiveItem {
   id: string;
   ruleKey: string;

@@ -21,6 +21,11 @@ unit runs on port 8787; enable it with:
 
     systemctl --user enable --now debt-crew-dashboard.service
 
+The self-improvement cycle (06:50 IST) is off unless `improve.enabled` is true in the config; then
+setup enables it, or run:
+
+    systemctl --user enable --now debt-crew-improve.timer
+
 Build first (`npm run build`): the units run `dist/night.js`.
 
 ## Linger
