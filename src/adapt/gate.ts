@@ -1,3 +1,4 @@
+import { crewHintRow, paramsOf } from "./effective.js";
 import { readBenchHint } from "../bench/bench.js";
 import { buildCheckpoint } from "../bench/report.js";
 import { buildRepairReport } from "../bench/repair-report.js";
@@ -26,8 +27,8 @@ import {
 export const REPAIR_ADOPT_MIN = 0.1;
 export const REPAIR_MIN_N = 15;
 
- /*
- * prompt_hint: the with arm is the hint variant, the without arm the baseline; the same verdict rule as
+/*
+ * prompt_hint: the with arm is the hint variant, the without arm the hint in use when the run started; the same verdict rule as
  * lessons applies: memory_helps (the variant wins) adopts the variant, harm_signal rejects, anything else
  * stays a candidate.
  */
@@ -69,7 +70,7 @@ export function lessonsRule(verdict: string): Rule {
   return { status: "candidate", note: verdict };
 }
 
-/** The prompt hint rule applied to a hint-versus-baseline verdict. */
+/** The prompt hint rule applied to a hint compare verdict. */
 export function hintRule(verdict: string): Rule {
   return lessonsRule(verdict);
 }
@@ -124,6 +125,11 @@ export function decideFromEvidence(ledger: Ledger, kind: "lessons" | "repair", l
   return { adaptation, status: adaptation.status, repeated: !created, note: adaptation.note ?? "" };
 }
 
+function paramsOfCrewHint(ledger: Ledger, variant: string): ReturnType<typeof paramsOf> {
+  const row = crewHintRow(ledger, variant);
+  return row ? paramsOf(row) : {};
+}
+
 function decideHint(ledger: Ledger, label: string): AdaptationDecision {
   const variant = readBenchHint(ledger, label);
   if (variant === null) {
@@ -134,7 +140,8 @@ function decideHint(ledger: Ledger, label: string): AdaptationDecision {
   const { adaptation, created } = recordAdaptation(ledger, {
     kind: "prompt_hint",
     name: `${HINT_NAME_PREFIX} ${variant}`,
-    params: { variant, label },
+    // A crew hint's text travels with the decision, so a night never depends on another row.
+    params: { ...paramsOfCrewHint(ledger, variant), variant, label },
     status: rule.status,
     evidenceLabel: label,
     verdict: evidence.verdict,

@@ -70,6 +70,7 @@ import { benchPage, homePage, itemPage, notFoundPage, runPage, runsPage, touchPa
 import { buildReports, dispositionOf, download, isReportFormat, nightFilename, rangeFilename } from "./reports.js";
 import { reportPage, reportsPage } from "./reports-page.js";
 import { adaptPage } from "./adapt-page.js";
+import { listCycles } from "../adapt/cycles.js";
 import { usagePage } from "./usage-page.js";
 import { buildUsage } from "./usage.js";
 
@@ -175,7 +176,7 @@ const PAGE_ROUTES: readonly PageRoute[] = [
   { path: "/runs/:id", render: (c, q, id) => nullable(getRunDetail(c.ledger, id, c.repo), (d) => livePage(c, d, queryOf(q))) },
   { path: "/items/:id", render: (c, _q, id) => nullable(getItemDetail(c.ledger, id, c.repo), itemPage) },
   { path: "/bench", render: (c) => benchPage(listBenchmarks(c.ledger)) },
-  { path: "/adapt", render: (c) => adaptPage(listAdaptations(c.ledger)) },
+  { path: "/adapt", render: (c) => adaptPage(listAdaptations(c.ledger), listCycles(c.ledger)) },
   { path: "/touch", render: (c, q) => touchPage(buildTouchPoints(c.ledger, scopeOf(q), rangeOf(q)), queryOf(q)), ranged: true },
   { path: "/usage", render: (c, q) => usagePage(buildUsage(c.ledger, c.repo, scopeOf(q), chatTotals(c), rangeOf(q)), queryOf(q)), ranged: true },
   { path: "/ask", render: (c, q) => askPage(c.chat?.modelId ?? null, q.get("q") ?? "", c.chatUnavailable ?? CHAT_OFF) },

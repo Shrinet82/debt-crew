@@ -17,6 +17,8 @@ export interface BenchRunArgs {
   config: string | undefined;
   /** The `--until` flag. */
   until: string | undefined;
+  /** The run may be started again after it exited cleanly. */
+  resumable?: boolean;
 }
 
 export interface BenchRunHooks {
@@ -55,7 +57,8 @@ export function startBenchRun(
     now: () => new Date(nowMs()).toISOString(),
     onEvent: (e) => console.log(formatRedactedLine(e, secrets)),
   });
-  const refusal = runHasExited(ledger, runId) ? `label ${label} already has a run\n` : hooks.refuse(ledger);
+  const spent = args.resumable !== true && runHasExited(ledger, runId);
+  const refusal = spent ? `label ${label} already has a run\n` : hooks.refuse(ledger);
   if (refusal !== null) {
     out(refusal);
     closeLedger(ledger);

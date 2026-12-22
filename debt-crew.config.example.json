@@ -70,6 +70,12 @@
   "repair": {
     "maxRounds": 1
   },
+  "improve": {
+    "enabled": false,
+    "testItems": 16,
+    "maxMinutes": 150,
+    "maxLaunches": 40
+  },
   "notify": {
     "githubIssue": {
       "repo": "Shrinet82/debt-crew",

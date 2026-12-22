@@ -1,0 +1,11 @@
+[Unit]
+Description=Debt Crew self-improvement cycle
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/debt-crew
+EnvironmentFile=%h/debt-crew/.env
+Environment=PATH=/usr/bin:/bin:%h/.local/bin
+ExecStart=/usr/bin/flock -n -E 75 -o %h/debt-crew/.nightshift/crew.lock /usr/bin/node dist/cli/improve.js --config %h/.debt-crew-work/debt-crew.config.json
+SuccessExitStatus=75
+KillMode=control-group

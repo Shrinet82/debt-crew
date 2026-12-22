@@ -4,14 +4,18 @@ import { EXIT_CONFIG } from "../config.js";
 import { closeout } from "../crew/closeout.js";
 import { runItemAttempts } from "../crew/repair.js";
 import { targetDir } from "../crew/env.js";
-import { DEFAULT_HINT, HINT_NAMES, isHintName } from "../agents/hints.js";
+import { effectiveHint, resolveHint } from "../adapt/effective.js";
+import { crewNumber, DEFAULT_HINT, HINT_NAMES, isHintName } from "../agents/hints.js";
 import { prepare } from "../crew/prepare.js";
 import { createRealDeps } from "../crew/steps.js";
 import { canStartAttempt } from "../crew/window.js";
 import {
   closedInRun,
   fixerAvailable,
+  getFixerState,
   getItem,
+  hasAttemptSteps,
+  resumeFixer,
   insertItem,
   insertSetItems,
   listMemoryOutcomes,
@@ -119,6 +123,12 @@ export function readBenchHint(ledger: Ledger, label: string): string | null {
   return d !== null && d.kind === HINT_KIND && typeof d.variant === "string" ? d.variant : null;
 }
 
+/** The hint in the without arm of a hint compare run; runs that did not store it used the baseline. */
+export function readBenchAgainst(ledger: Ledger, label: string): string {
+  const against = readBenchConfigDetail(ledger, label)?.against;
+  return typeof against === "string" ? against : DEFAULT_HINT;
+}
+
 const COMPARE_MODES: readonly string[] = ["hint"];
 
 /** Set and lessons mode stored at the start of a label's run; old runs read as set main. */
@@ -170,7 +180,13 @@ export function createCopies(ledger: Ledger, runId: string, label: string, setNa
   return out;
 }
 
-export async function runBench(options: NightOptions): Promise<number> {
+/** For a caller that runs a test in-process over one or more invocations of the same label. */
+export interface BenchControl {
+  /** Asked before a pair neither of whose copies has started; false ends the run there. */
+  mayStartPair: () => boolean;
+}
+
+export async function runBench(options: NightOptions, control?: BenchControl): Promise<number> {
   const out = options.out ?? ((t: string) => process.stdout.write(t));
   const { values } = parseArgs({
     args: options.argv,
@@ -212,15 +228,18 @@ export async function runBench(options: NightOptions): Promise<number> {
   }
   const hintMode = compareFlag === "hint";
   const variant = values.variant;
-  if (hintMode ? !isHintName(variant) || variant === DEFAULT_HINT : variant !== undefined) {
-    out(hintMode ? `--variant must be one of ${HINT_NAMES.filter((n) => n !== DEFAULT_HINT).join(", ")}\n` : "--variant needs --compare hint\n");
+  const knownForm = (isHintName(variant) && variant !== DEFAULT_HINT) || crewNumber(variant) !== null;
+  if (hintMode ? !knownForm : variant !== undefined) {
+    out(hintMode ? `--variant must be one of ${HINT_NAMES.filter((n) => n !== DEFAULT_HINT).join(", ")} or crew-<n>\n` : "--variant needs --compare hint\n");
     return EXIT_CONFIG;
   }
   const runId = benchRunId(label);
   let reserved: string[] = [];
+  let against: string = DEFAULT_HINT;
+  let launched = 0;
   const started = startBenchRun(
     options,
-    { runId, label, config: values.config, until: values.until },
+    { runId, label, config: values.config, until: values.until, resumable: control !== undefined },
     {
       refuse: (ledger) => {
         const existing = readBenchKind(ledger, label);
@@ -230,7 +249,14 @@ export async function runBench(options: NightOptions): Promise<number> {
         if (hintMode && existing === HINT_KIND && readBenchHint(ledger, label) !== variant) {
           return `label ${label} compares another hint variant\n`;
         }
+        if (hintMode) {
+          if (resolveHint(ledger, variant).name !== variant) return `unknown hint variant ${variant}\n`;
+          against = existing === HINT_KIND ? readBenchAgainst(ledger, label) : effectiveHint(ledger);
+          if (against === variant) return `hint ${variant} is already in use; nothing to compare\n`;
+        }
         reserved = listSetItems(ledger, setName);
+        // A resumed test gets a full budget on top of what earlier invocations used.
+        launched = control === undefined ? 0 : getFixerState(ledger, runId).runsUsed;
         return reserved.length === 0 ? `no reserved items in set ${setName}; run bench:reserve first\n` : null;
       },
       configure: (loaded) => {
@@ -238,7 +264,7 @@ export async function runBench(options: NightOptions): Promise<number> {
         return {
           ...loaded,
           repair: { ...loaded.repair, maxRounds },
-          tirion: { ...loaded.tirion, runsPerNight: 2 * reserved.length * (1 + maxRounds) },
+          tirion: { ...loaded.tirion, runsPerNight: launched + 2 * reserved.length * (1 + maxRounds) },
           memory: {
             ...loaded.memory,
             lessons: (lessonsFlag as LessonsMode | undefined) ?? (hintMode ? "off" : loaded.memory.lessons),
@@ -255,14 +281,17 @@ export async function runBench(options: NightOptions): Promise<number> {
       runId,
       type: "bench_config",
       detail: {
-        ...(hintMode ? { kind: HINT_KIND, variant: variant as string } : {}),
+        ...(hintMode ? { kind: HINT_KIND, variant: variant as string, against } : {}),
         set: setName,
         lessons: crew.config.memory.lessons,
         repair: crew.config.repair.maxRounds,
       },
     });
   }
-  if (hintMode) crew.compareHint = variant as string;
+  if (hintMode) {
+    crew.compareHint = variant as string;
+    crew.againstHint = against;
+  }
   try {
     await startupRepair(
       ledger,
@@ -284,8 +313,12 @@ export async function runBench(options: NightOptions): Promise<number> {
     const copies = createCopies(ledger, runId, label, setName);
     const deps = createRealDeps(crew);
     const closed = new Set(closedInRun(ledger, runId));
-    for (const id of copies) {
+    if (control) resumeFixer(ledger, runId);
+    const begun = (id: string): boolean => closed.has(id) || hasAttemptSteps(ledger, id, 1);
+    for (const [index, id] of copies.entries()) {
       if (closed.has(id)) continue;
+      // The two copies of an item are next to each other.
+      if (control && index % 2 === 0 && !copies.slice(index, index + 2).some(begun) && !control.mayStartPair()) break;
       if (!canStartAttempt(window, now()) && getItem(ledger, id)?.status === "queued") {
         recordEvent(ledger, { runId, type: "window_end" });
         break;

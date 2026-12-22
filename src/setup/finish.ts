@@ -44,6 +44,9 @@ export const SYSTEMD_UNITS = [
   "debt-crew-dashboard.service",
 ] as const;
 
+/** Enabled only when the config turns self-improvement on. */
+export const IMPROVE_UNIT = "debt-crew-improve.timer";
+
 export const DASHBOARD_PORT = 8787;
 const IST_OFFSET_MS = 330 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -210,7 +213,8 @@ export async function systemdStep(deps: StepsDeps, ctx: StepsContext): Promise<v
     out.line("fail", `daemon-reload failed: ${tail(reload.output, ctx.values)}`, "run: systemctl --user daemon-reload");
     return;
   }
-  for (const unit of SYSTEMD_UNITS) {
+  const units = ctx.config.improve?.enabled === true ? [...SYSTEMD_UNITS, IMPROVE_UNIT] : SYSTEMD_UNITS;
+  for (const unit of units) {
     const r = await runStep(deps.exec, "systemctl", ["--user", "enable", "--now", unit], {});
     if (r.ok) out.line("ok", `${unit} enabled`);
     else out.line("fail", `${unit} not enabled: ${tail(r.output, ctx.values)}`, `run: systemctl --user enable --now ${unit}`);
