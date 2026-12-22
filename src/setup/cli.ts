@@ -28,6 +28,8 @@ Setup without questions (setup --yes):
   --repo <owner/name>  --sonar-org <org>  --sonar-project <key>  --window HH:MM-HH:MM
   --runs <n>  --tirion-model <name>  --tirion-profile <name>  --crew-repo <owner/name>
   --mention <login>  --aws-region <region>  --no-systemd  --skip-dry-run
+  Detected from the target repo unless given: --branch <name>  --install-cmd <cmd>
+  --build-cmd <cmd>  --test-cmd <cmd>  --lint-cmd <cmd>
   Secrets come from the environment: GITHUB_TOKEN, SONAR_TOKEN, AWS_PROFILE (or the AWS key set),
   AWS_REGION (else --aws-region, else the profile's region, else us-east-1),
   and optionally DISCORD_WEBHOOK_URL.
@@ -53,6 +55,11 @@ const VALUE_FLAGS: Record<string, keyof SetupFlags> = {
   "--crew-repo": "crewRepo",
   "--mention": "mention",
   "--aws-region": "awsRegion",
+  "--branch": "branch",
+  "--install-cmd": "installCmd",
+  "--build-cmd": "buildCmd",
+  "--test-cmd": "testCmd",
+  "--lint-cmd": "lintCmd",
 };
 
 const SWITCH_FLAGS: Record<string, "yes" | "noSystemd" | "skipDryRun" | "live"> = {
@@ -80,22 +87,37 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return parsed;
 }
 
-async function readConfigTirionBin(deps: Pick<CliDeps, "readFile" | "configPath">): Promise<string | undefined> {
+interface SavedHints {
+  tirion?: { bin?: unknown };
+  target?: { repo?: unknown; installCmd?: unknown };
+}
+
+async function readSavedHints(deps: Pick<CliDeps, "readFile" | "configPath">): Promise<SavedHints> {
   try {
-    const raw = JSON.parse(await deps.readFile(deps.configPath)) as { tirion?: { bin?: unknown } };
-    const bin = raw?.tirion?.bin;
-    return typeof bin === "string" && bin.length > 0 ? bin : undefined;
+    return (JSON.parse(await deps.readFile(deps.configPath)) as SavedHints | null) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+const text = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
+
+/** The install command known before the questions: the flag, else the saved one unless `--repo` names another repo. */
+function knownInstallCmd(args: ParsedArgs, saved: SavedHints): string | undefined {
+  if (args.installCmd) return args.installCmd;
+  const otherRepo = args.repo !== undefined && args.repo.toLowerCase() !== text(saved.target?.repo)?.toLowerCase();
+  return otherRepo ? undefined : text(saved.target?.installCmd);
 }
 
 export async function runCli(argv: readonly string[], io: CliIo, deps: CliDeps): Promise<number> {
   const args = parseArgs(argv);
   const out = createOutput({ write: io.out, isTTY: io.isTTY, env: io.env });
   let withBin: CliDeps = args.tirionBin ? { ...deps, tirionBin: args.tirionBin } : deps;
-  const configTirionBin = await readConfigTirionBin(deps);
+  const saved = await readSavedHints(deps);
+  const configTirionBin = text(saved.tirion?.bin);
   if (configTirionBin) withBin = { ...withBin, configTirionBin };
+  const installCmd = knownInstallCmd(args, saved);
+  if (installCmd) withBin = { ...withBin, installCmd };
   if (args.live && deps.wizard) {
     withBin = { ...withBin, liveValidate: makeLiveValidator(deps.wizard) };
   }
