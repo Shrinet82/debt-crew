@@ -1,5 +1,6 @@
 import { EXIT_CONFIG, configSchema, type FileConfig } from "../config.js";
-import { printChecks, type CheckResult, type Exec } from "./checks.js";
+import { checkPackageManager, packageManagerNeeded, printChecks, type CheckResult, type Exec } from "./checks.js";
+import { detectedLine, lookupTarget, resolveTarget, savedTarget, type ResolvedTarget, type TargetFlags } from "./detect.js";
 import type { LiveContext } from "./doctor.js";
 import { runSteps, type StepsDeps } from "./finish.js";
 import type { Output } from "./output.js";
@@ -32,7 +33,7 @@ import {
 } from "./secrets.js";
 import { diffConfig, isEmptyDiff, writeFiles, type WriteFs } from "./write.js";
 
-export interface SetupFlags {
+export interface SetupFlags extends TargetFlags {
   yes?: boolean;
   repo?: string;
   sonarOrg?: string;
@@ -102,6 +103,29 @@ async function detectHints(deps: WizardDeps, flags: SetupFlags): Promise<{ crewR
   return hints;
 }
 
+/** Looks the target repo up and settles its branch and commands, saying what was detected and what is missing. */
+async function targetDefaults(
+  deps: WizardDeps,
+  out: Output,
+  repo: string,
+  from: { existing: FileConfig | undefined; flags: SetupFlags; token: string | undefined },
+): Promise<ResolvedTarget> {
+  const saved = savedTarget(from.existing, repo);
+  out.checking("reading the target repo");
+  const detected = await lookupTarget(deps.live.fetch, repo, {
+    token: from.token,
+    branch: from.flags.branch ?? saved?.defaultBranch,
+    timeoutMs: deps.live.timeoutMs,
+  });
+  const line = detectedLine(detected);
+  if (line) out.text(`  ${line}`);
+  const resolved = resolveTarget(detected, saved, from.flags);
+  for (const s of resolved.missingScripts) {
+    out.line("fail", `package.json in ${repo} has no "${s}" script`, `add it to the repo, or give the command (--${s}-cmd)`);
+  }
+  return resolved;
+}
+
 /** The answers a `--yes` run can build, and the names of what is missing. */
 export function answersFromFlags(
   flags: SetupFlags,
@@ -138,11 +162,11 @@ export function answersFromFlags(
     missing,
     answers: {
       repo,
-      defaultBranch: defaults.defaultBranch ?? DEFAULT_ANSWERS.defaultBranch,
-      installCmd: defaults.installCmd ?? DEFAULT_ANSWERS.installCmd,
-      buildCmd: defaults.buildCmd ?? DEFAULT_ANSWERS.buildCmd,
-      testCmd: defaults.testCmd ?? DEFAULT_ANSWERS.testCmd,
-      lintCmd: defaults.lintCmd ?? DEFAULT_ANSWERS.lintCmd,
+      defaultBranch: flags.branch ?? defaults.defaultBranch ?? DEFAULT_ANSWERS.defaultBranch,
+      installCmd: flags.installCmd ?? defaults.installCmd ?? DEFAULT_ANSWERS.installCmd,
+      buildCmd: flags.buildCmd ?? defaults.buildCmd ?? DEFAULT_ANSWERS.buildCmd,
+      testCmd: flags.testCmd ?? defaults.testCmd ?? DEFAULT_ANSWERS.testCmd,
+      lintCmd: flags.lintCmd ?? defaults.lintCmd ?? DEFAULT_ANSWERS.lintCmd,
       sonarOrg,
       sonarProject,
       windowStart,
@@ -209,11 +233,18 @@ export async function runWizard(deps: WizardDeps, io: WizardIo, flags: SetupFlag
     const existing: FileConfig | undefined = existingParsed?.success ? existingParsed.data : undefined;
     if (existing) out.text("  Using your saved config as the defaults.");
     const defaults = defaultsFrom(existing, await detectHints(deps, flags));
+    const savedText = await deps.fs.readText(deps.envPath);
+    const saved = parseEnv(savedText ?? "");
+    secretsSeen = saved;
+    const from = { existing, flags, token: io.env.GITHUB_TOKEN || saved.GITHUB_TOKEN };
     let answers: Answers;
     if (prompter) {
-      answers = await askQuestions(prompter, defaults, out.text);
+      answers = await askQuestions(prompter, defaults, out.text, async (repo) => (await targetDefaults(deps, out, repo, from)).values);
     } else {
-      const r = answersFromFlags(flags, defaults);
+      const repo = flags.repo ?? defaults.repo;
+      const target = repo && isRepo(repo) ? await targetDefaults(deps, out, repo, from) : undefined;
+      if (target && target.missingScripts.length > 0) return EXIT_CONFIG;
+      const r = answersFromFlags(flags, { ...defaults, ...target?.values });
       if (!r.answers) return reportMissing(out, r.missing);
       answers = r.answers;
       out.line("ok", "answers taken from flags and saved config");
@@ -223,11 +254,16 @@ export async function runWizard(deps: WizardDeps, io: WizardIo, flags: SetupFlag
       out.line("fail", `config is not valid: ${config.problems.join("; ")}`, "correct the answer and run setup again");
       return yes ? EXIT_CONFIG : 1;
     }
+    const manager = packageManagerNeeded(answers.installCmd);
+    if (manager) {
+      const check = await checkPackageManager(deps.exec, manager);
+      if (check.status !== "ok") {
+        printChecks(out, [check]);
+        return 1;
+      }
+    }
 
     out.header(3, 8, "Secrets");
-    const savedText = await deps.fs.readText(deps.envPath);
-    const saved = parseEnv(savedText ?? "");
-    secretsSeen = saved;
     let values: EnvValues;
     if (prompter) {
       values = await collectSecrets(prompter, saved, out.text, deps.profileRegion);

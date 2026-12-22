@@ -28,6 +28,8 @@ export interface MachineDeps {
   workDir: string;
   tirionBin?: string;
   configTirionBin?: string;
+  /** The target's install command, when known; pnpm and yarn must then be on PATH. */
+  installCmd?: string;
 }
 
 export interface CheckResult {
@@ -134,6 +136,23 @@ export async function checkTirion(
   };
 }
 
+/** The package manager an install command needs beyond the npm that comes with Node. */
+export function packageManagerNeeded(installCmd: string): "pnpm" | "yarn" | undefined {
+  const m = /^\s*(pnpm|yarn)(?:\s|$)/.exec(installCmd);
+  return m?.[1] as "pnpm" | "yarn" | undefined;
+}
+
+export function checkPackageManager(exec: Exec, name: "pnpm" | "yarn"): Promise<CheckResult> {
+  return checkBinary(exec, {
+    id: name,
+    label: name,
+    command: "which",
+    args: [name],
+    required: true,
+    hint: "sudo corepack enable",
+  });
+}
+
 export async function checkSystemd(exec: Exec): Promise<CheckResult> {
   const r = await safeExec(exec, "systemctl", ["--user", "show-environment"]);
   const ok = r.code === 0;
@@ -204,7 +223,9 @@ export async function checkDisk(fs: MachineFs, workDir: string): Promise<CheckRe
 
 export async function runMachineChecks(deps: MachineDeps): Promise<CheckResult[]> {
   const { exec } = deps;
+  const manager = packageManagerNeeded(deps.installCmd ?? "");
   return [
+    ...(manager ? [await checkPackageManager(exec, manager)] : []),
     checkNode(deps.nodeVersion, deps.minNode),
     await checkBinary(exec, {
       id: "git",

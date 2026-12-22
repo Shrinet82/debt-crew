@@ -112,10 +112,14 @@ export async function askQuestions(
   p: Prompter,
   defaults: Partial<Answers>,
   say: (text: string) => void,
+  /** Replaces defaults that depend on the target repo, once it is known. */
+  forRepo?: (repo: string) => Promise<Partial<Answers>>,
 ): Promise<Answers> {
+  let current = defaults;
   const q = (label: string, key: keyof Answers, valid: (v: string) => boolean, rule: string): Promise<string> =>
-    askValid(p, say, label, defaults[key] === undefined ? undefined : String(defaults[key]), valid, rule);
+    askValid(p, say, label, current[key] === undefined ? undefined : String(current[key]), valid, rule);
   const repo = await q("Target repo (owner/name)", "repo", isRepo, "must look like owner/name");
+  if (forRepo) current = { ...current, ...(await forRepo(repo)) };
   const defaultBranch = await q("Default branch", "defaultBranch", nonEmpty, "cannot be empty");
   const installCmd = await q("Install command", "installCmd", nonEmpty, "cannot be empty");
   const buildCmd = await q("Build command", "buildCmd", nonEmpty, "cannot be empty");

@@ -11,6 +11,8 @@ Status: under construction during the Night Shift hackathon
     npm ci
     npm run setup
 
+Setup detects the target's default branch and package manager; override with `--branch`, `--install-cmd`, `--build-cmd`, `--test-cmd` or `--lint-cmd`.
+
 | Step | What setup does |
 | --- | --- |
 | 1. Machine | Checks Node, git, gh, Tirion, bwrap, systemd, linger, the work dir and free disk. |
