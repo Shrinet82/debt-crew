@@ -11,8 +11,10 @@ import {
 } from "../ledger/db.js";
 
 /*
- * Pre-registered adoption rules. They were fixed before any adaptation was decided and are not to be
- * changed after seeing data.
+ * Adoption rules. They are not to be changed after seeing data. The lessons and prompt_hint rules were
+ * fixed before any of their adaptations was decided. The repair rule was not pre-registered: its pass mark
+ * (REPAIR_ADOPT_MIN) was written on 21 Dec 2026, after the repair1 benchmark of 20 Dec 2026 was seen, so
+ * later runs are what test it.
  *
  * repair: adopt when at least REPAIR_MIN_N replays were counted and the 95% Clopper-Pearson lower bound
  * of the repair rate is above REPAIR_ADOPT_MIN; reject when the upper bound is below REPAIR_ADOPT_MIN;
@@ -101,7 +103,7 @@ function loadEvidence(ledger: Ledger, kind: "lessons" | "repair", label: string)
 
 const NAMES = { repair: REPAIR_NAME, lessons: LESSONS_NAME } as const;
 
-/** Applies the pre-registered rule of `kind` to the evidence and records the decision once per (kind, label). */
+/** Applies the fixed rule of `kind` to the evidence and records the decision once per (kind, label). */
 export function decideFromEvidence(ledger: Ledger, kind: "lessons" | "repair", label: string, evidence: Evidence): AdaptationDecision {
   const previous = getAdaptation(ledger, kind, label);
   if (previous) return { adaptation: previous, status: previous.status, repeated: true, note: previous.note ?? "" };

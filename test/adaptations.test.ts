@@ -139,7 +139,7 @@ describe("views", () => {
     const text = String(page.body);
     expect(page.active).toBe("adapt");
     expect(text).toContain("1 change adopted, lessons kept as candidate (inconclusive)");
-    expect(text).toContain("only when a pre-registered benchmark shows the change helps");
+    expect(text).toContain("only when a benchmark passes a fixed rule");
     expect(text).toContain("adopted");
     expect(text).toContain('href="/bench"');
     expect(text).toContain("ival");
