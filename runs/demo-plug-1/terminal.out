@@ -1,0 +1,46 @@
+Script started on 2026-12-23 08:17:09+05:30 [COMMAND="bash plug-demo/plug-demo.sh demo-plug-1" TERM="xterm-256color" TTY="/dev/pts/0" COLUMNS="109" LINES="65"]
+Wed Dec 23 08:17:09 AM IST 2026
+
+[1m$ node dist/night.js --config ~/.debt-crew-work/debt-crew.config.json --run-id demo-plug-1 --max-items 1[0m
+2026-12-23T02:47:11Z demo-plug-1 process_started {"pid":83501,"tirionVersion":"tirion 0.6.0.998+810b44006d6a","repairRounds":1,"hint":"baseline","minutesBetweenItems":10}
+2026-12-23T02:47:19Z demo-plug-1 memory_snapshot {"rows":38,"hash":"1b320aff7fa4"}
+2026-12-23T02:47:19Z demo-plug-1 deps_installed {"base_sha":"c2a703a4d84aa57ee2722ff8fb4a8016279fb3c4"}
+2026-12-23T02:47:19Z demo-plug-1 handoff item=b2c65bda8b a=1 {"from":"dispatcher","to":"fixer"}
+2026-12-23T02:47:20Z demo-plug-1 step_done item=b2c65bda8b a=1 step=claimed ok
+2026-12-23T02:47:20Z demo-plug-1 step_done item=b2c65bda8b a=1 step=worktree ok
+2026-12-23T02:47:20Z demo-plug-1 memory_retrieved item=b2c65bda8b a=1 {"snapshot":"1b320aff7fa4","examples":[],"withMemory":true}
+
+[1m$ pkill -9 -f 'dist/night.js|bin/tirion'[0m
+plug-demo/plug-demo.sh: line 16: 83494 Killed                  setsid bash -c "$(declare -f crew); RUN=$RUN crew" > >(tee -a "$LOG") 2>&1
+
+[1m$ pgrep -fc 'dist/night.js|bin/tirion'[0m
+0
+Wed Dec 23 08:17:28 AM IST 2026
+
+[1m$ node dist/night.js --config ~/.debt-crew-work/debt-crew.config.json --run-id demo-plug-1 --max-items 1[0m
+2026-12-23T02:47:31Z demo-plug-1 stopped_between {"from":"2026-12-23T02:47:20.888Z","to":"2026-12-23T02:47:31.193Z"}
+2026-12-23T02:47:31Z demo-plug-1 process_started {"pid":83896,"tirionVersion":"tirion 0.6.0.998+810b44006d6a","repairRounds":1,"hint":"baseline","minutesBetweenItems":10}
+2026-12-23T02:47:31Z demo-plug-1 resumed item=b2c65bda8b a=1 step=fixed picked up again at step 3 of 8
+2026-12-23T02:47:38Z demo-plug-1 memory_snapshot {"rows":38,"hash":"1b320aff7fa4"}
+2026-12-23T02:47:38Z demo-plug-1 skipped_done item=b2c65bda8b a=1 step=claimed
+2026-12-23T02:47:38Z demo-plug-1 skipped_done item=b2c65bda8b a=1 step=worktree
+2026-12-23T02:47:38Z demo-plug-1 skipped_done item=b2c65bda8b a=1 step=memory
+2026-12-23T02:47:43Z demo-plug-1 model_usage item=b2c65bda8b a=1 step=fixed {"pricing_status":[{"provider":"bedrock","provider_profile":"bedrock","model":"us.moonshotai.kimi-k3.1","pricing":{"origin":"models_dev_reference","estimate_only":false,"accounting_unavailable":false},"reference_input_usd_micros_per_mtok":4400000,"reference_output_usd_micros_per_mtok":22000000,"usd_
+2026-12-23T02:47:43Z demo-plug-1 handoff item=b2c65bda8b a=1 {"from":"fixer","to":"gatekeeper"}
+2026-12-23T02:47:43Z demo-plug-1 step_done item=b2c65bda8b a=1 step=fixed ok
+2026-12-23T02:48:01Z demo-plug-1 heartbeat {"queued":42,"inFlightItem":"b2c65bda8b","step":"local_checks"}
+2026-12-23T02:48:06Z demo-plug-1 step_done item=b2c65bda8b a=1 step=local_checks ok
+2026-12-23T02:48:07Z demo-plug-1 step_done item=b2c65bda8b a=1 step=pushed ok
+2026-12-23T02:48:09Z demo-plug-1 step_done item=b2c65bda8b a=1 step=pr_opened ok PR #38
+2026-12-23T02:48:31Z demo-plug-1 heartbeat {"queued":42,"inFlightItem":"b2c65bda8b","step":"sonar_checked"}
+2026-12-23T02:49:01Z demo-plug-1 heartbeat {"queued":42,"inFlightItem":"b2c65bda8b","step":"sonar_checked"}
+2026-12-23T02:49:31Z demo-plug-1 heartbeat {"queued":42,"inFlightItem":"b2c65bda8b","step":"sonar_checked"}
+2026-12-23T02:50:01Z demo-plug-1 heartbeat {"queued":42,"inFlightItem":"b2c65bda8b","step":"sonar_checked"}
+2026-12-23T02:50:11Z demo-plug-1 step_done item=b2c65bda8b a=1 step=sonar_checked ok
+2026-12-23T02:50:11Z demo-plug-1 step_done item=b2c65bda8b a=1 step=verdict KEEP
+2026-12-23T02:50:11Z demo-plug-1 closeout item=b2c65bda8b kept
+2026-12-23T02:50:11Z demo-plug-1 process_exited {"code":0}
+exit code 0
+Wed Dec 23 08:20:11 AM IST 2026
+
+Script done on 2026-12-23 08:20:12+05:30 [COMMAND_EXIT_CODE="0"]

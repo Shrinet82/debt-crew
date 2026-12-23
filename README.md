@@ -20,7 +20,7 @@ While you sleep, Debt Crew picks issues from SonarQube, fixes them one at a time
 
 A fix that hides a problem (`eslint-disable`, `NOSONAR`, `@ts-ignore`) is rejected. A fix that fails gets one more try, with the exact failure in front of it.
 
-**Pull the plug at any moment.** Every step is saved in one SQLite file. Start it again and it continues from the step it stopped at, without repeating finished steps or opening a second pull request. There is a real example in the [21 December log](runs/night-2026-12-21): search for `resumed`.
+**Pull the plug at any moment.** Every step is saved in one SQLite file. Start it again and it continues from the step it stopped at, without repeating finished steps or opening a second pull request. In [this recorded test](runs/demo-plug-1) the crew is killed in the middle of a fix and picks up again at step 3 of 8.
 
 ## It learns from its own mistakes
 
@@ -78,9 +78,12 @@ Every run, fix and token, the self-improvement cycles, downloadable reports, and
 
 | Log | What it is |
 | --- | --- |
+| **[night-2026-12-22](runs/night-2026-12-22)** | **The unattended run: 6 h 19 min on 23 December, 00:00 to 06:20 IST. 32 issues tried, 31 kept, no restart.** Set to wait 10 minutes between issues |
+| [demo-plug-1](runs/demo-plug-1) | Pull the plug: killed in the middle of a fix, resumed, kept |
 | [night-2026-12-18](runs/night-2026-12-18) | 6 h 01 min, unattended. 17 issues tried, 11 kept. The queue was empty after 35 minutes, so most of the night was spent waiting |
 | [night-2026-12-21](runs/night-2026-12-21) | 23 tried, 19 kept. Stopped and restarted by the operator at the start, so not counted as unattended |
 | [improve-1](runs/improve-1) | The first self-improvement cycle, start to finish |
+| [improve-1-moment](runs/improve-1-moment) | The cycle after the 22 December run. One rejected fix, nothing to learn from it, so nothing changed |
 
 Times are in UTC and IST on every line of `events.jsonl`.
 
@@ -91,7 +94,7 @@ Times are in UTC and IST on every line of `events.jsonl`.
 - **SonarQube Cloud** finds the issues and judges every fix.
 - **Models:** Claude Opus 5.5, Sonnet 5.5 and Sonnet 5.6 inside Tirion while building. GPT-6-luna, then Kimi K3.1 on Amazon Bedrock, inside Tirion for the night fixes. Amazon Nova Lite and Nova Pro for the Omega agents.
 - **Claude Code** wrote the briefs, reviewed the results, ran the checks and drafted this README.
-- **huashu-motion** and **Amazon Polly** for the demo video.
+- **huashu-motion** and **Remotion** for the demo video. The voice is the author's.
 
 ## Done by hand
 
@@ -100,6 +103,7 @@ Things a person or an assistant changed outside a Tirion session, for the record
 - Settings on the server: the night window, models, issue filters, timers and the Bedrock profile.
 - An old benchmark set of 16 issues was released so that the first cycle could learn from its failures.
 - During the first cycle SonarQube stopped answering new highlight.js pull requests, so a helper closed and reopened the silent ones, the same way for both sides of the test.
+- The pull-the-plug test was started and killed by hand, after the night run had ended.
 
 ## Limits
 

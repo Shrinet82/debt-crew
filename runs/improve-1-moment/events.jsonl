@@ -1,0 +1,2 @@
+{"ts_utc":"2026-12-23T01:20:16.061Z","ts_ist":"2026-12-23T06:50:16.061+05:30","run_id":"improve-1","type":"improve_started","item_id":null,"attempt":null,"step":null,"detail":{"cycle":1}}
+{"ts_utc":"2026-12-23T01:20:16.063Z","ts_ist":"2026-12-23T06:50:16.063+05:30","run_id":"improve-1","type":"improve_skipped","item_id":null,"attempt":null,"step":null,"detail":{"reason":"not_enough_failures","found":0}}
