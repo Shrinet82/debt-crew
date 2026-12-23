@@ -94,7 +94,7 @@ Times are in UTC and IST on every line of `events.jsonl`.
 - **SonarQube Cloud** finds the issues and judges every fix.
 - **Models:** Claude Opus 5.5, Sonnet 5.5 and Sonnet 5.6 inside Tirion while building. GPT-6-luna, then Kimi K3.1 on Amazon Bedrock, inside Tirion for the night fixes. Amazon Nova Lite and Nova Pro for the Omega agents.
 - **Claude Code** wrote the briefs, reviewed the results, ran the checks and drafted this README.
-- **huashu-motion** and **Remotion** for the demo video. The voice is the author's.
+- **huashu-motion** and **Remotion** for the demo video. The voice is synthetic, made with **ElevenLabs**.
 
 ## Done by hand
 
